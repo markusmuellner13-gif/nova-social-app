@@ -78,7 +78,7 @@ export interface AppTranslations {
     tech: string; fitness: string; music: string; pets: string; lifestyle: string;
     events: string; sightseeing: string;
     shops: string; venues: string; community: string;
-    restaurants: string; hotels: string; rentals: string; outdoors: string;
+    restaurants: string; hotels: string; rentals: string; outdoors: string; snow: string;
   };
 }
 
@@ -166,7 +166,7 @@ const en: AppTranslations = {
     tech: 'Tech', fitness: 'Fitness', music: 'Music', pets: 'Pets', lifestyle: 'Lifestyle',
     events: 'Events', sightseeing: 'Sightseeing',
     shops: 'Shops', venues: 'Venues', community: 'Community',
-    restaurants: 'Restaurants', hotels: 'Hotels', rentals: 'Rentals', outdoors: 'Outdoors',
+    restaurants: 'Restaurants', hotels: 'Hotels', rentals: 'Rentals', outdoors: 'Outdoors', snow: 'Snow sports',
   },
 };
 
@@ -254,7 +254,7 @@ const de: AppTranslations = {
     tech: 'Tech', fitness: 'Fitness', music: 'Musik', pets: 'Haustiere', lifestyle: 'Lifestyle',
     events: 'Events', sightseeing: 'Sehenswürdigkeiten',
     shops: 'Läden', venues: 'Veranstaltungsorte', community: 'Community',
-    restaurants: 'Restaurants', hotels: 'Hotels', rentals: 'Verleih', outdoors: 'Natur',
+    restaurants: 'Restaurants', hotels: 'Hotels', rentals: 'Verleih', outdoors: 'Natur', snow: 'Wintersport',
   },
 };
 
@@ -342,7 +342,7 @@ const es: AppTranslations = {
     tech: 'Tecnología', fitness: 'Fitness', music: 'Música', pets: 'Mascotas', lifestyle: 'Estilo de vida',
     events: 'Eventos', sightseeing: 'Turismo',
     shops: 'Tiendas', venues: 'Locales', community: 'Comunidad',
-    restaurants: 'Restaurantes', hotels: 'Hoteles', rentals: 'Alquileres', outdoors: 'Naturaleza',
+    restaurants: 'Restaurantes', hotels: 'Hoteles', rentals: 'Alquileres', outdoors: 'Naturaleza', snow: 'Nieve',
   },
 };
 
@@ -430,7 +430,7 @@ const fr: AppTranslations = {
     tech: 'Tech', fitness: 'Fitness', music: 'Musique', pets: 'Animaux', lifestyle: 'Lifestyle',
     events: 'Événements', sightseeing: 'Tourisme',
     shops: 'Boutiques', venues: 'Salles', community: 'Communauté',
-    restaurants: 'Restaurants', hotels: 'Hôtels', rentals: 'Locations', outdoors: 'Plein air',
+    restaurants: 'Restaurants', hotels: 'Hôtels', rentals: 'Locations', outdoors: 'Plein air', snow: 'Neige',
   },
 };
 
@@ -518,7 +518,7 @@ const it: AppTranslations = {
     tech: 'Tecnologia', fitness: 'Fitness', music: 'Musica', pets: 'Animali', lifestyle: 'Lifestyle',
     events: 'Eventi', sightseeing: 'Turismo',
     shops: 'Negozi', venues: 'Location', community: 'Comunità',
-    restaurants: 'Ristoranti', hotels: 'Hotel', rentals: 'Noleggi', outdoors: 'Natura',
+    restaurants: 'Ristoranti', hotels: 'Hotel', rentals: 'Noleggi', outdoors: 'Natura', snow: 'Neve',
   },
 };
 
@@ -606,7 +606,7 @@ const pt: AppTranslations = {
     tech: 'Tecnologia', fitness: 'Fitness', music: 'Música', pets: 'Pets', lifestyle: 'Estilo de vida',
     events: 'Eventos', sightseeing: 'Turismo',
     shops: 'Lojas', venues: 'Locais', community: 'Comunidade',
-    restaurants: 'Restaurantes', hotels: 'Hotéis', rentals: 'Aluguéis', outdoors: 'Natureza',
+    restaurants: 'Restaurantes', hotels: 'Hotéis', rentals: 'Aluguéis', outdoors: 'Natureza', snow: 'Neve',
   },
 };
 
@@ -694,7 +694,7 @@ const nl: AppTranslations = {
     tech: 'Tech', fitness: 'Fitness', music: 'Muziek', pets: 'Huisdieren', lifestyle: 'Lifestyle',
     events: 'Evenementen', sightseeing: 'Bezienswaardigheden',
     shops: 'Winkels', venues: 'Locaties', community: 'Gemeenschap',
-    restaurants: 'Restaurants', hotels: 'Hotels', rentals: 'Verhuur', outdoors: 'Natuur',
+    restaurants: 'Restaurants', hotels: 'Hotels', rentals: 'Verhuur', outdoors: 'Natuur', snow: 'Wintersport',
   },
 };
 
@@ -782,7 +782,7 @@ const ja: AppTranslations = {
     tech: 'テック', fitness: 'フィットネス', music: '音楽', pets: 'ペット', lifestyle: 'ライフスタイル',
     events: 'イベント', sightseeing: '観光',
     shops: 'ショップ', venues: '会場', community: 'コミュニティ',
-    restaurants: 'レストラン', hotels: 'ホテル', rentals: 'レンタル', outdoors: 'アウトドア',
+    restaurants: 'レストラン', hotels: 'ホテル', rentals: 'レンタル', outdoors: 'アウトドア', snow: 'スノー',
   },
 };
 

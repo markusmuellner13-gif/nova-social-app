@@ -1,59 +1,97 @@
-import { NextResponse } from 'next/server';
-import { dbReadEnabled, sampleEventsWorldwide } from '@/lib/eventsDb';
+import { NextRequest, NextResponse } from 'next/server';
+import { dbReadEnabled, readAllEventPins, readPinsInBox, readPostById } from '@/lib/eventsDb';
 import { cacheGet, cacheSet } from '@/lib/serverCache';
+import { isOver, isPinTile, rowToTuple, thinPins, tileBox, type PinTuple } from '@/lib/mapPins';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// GET /api/map — a worldwide spread of real, live events for the globe view.
+// Pins for the maps, straight from our own events DB (the rows behind the feed).
 //
-// Reads straight from our own events DB (the same rows that power the feed), so
-// the World Map shows genuine concerts/markets/exhibitions worldwide rather than
-// demo posts. Returns an empty list when the DB isn't configured; the client
-// then falls back to its local sample so the map is never blank.
+//   GET /api/map              the whole world, thinned out (see lib/mapPins)
+//   GET /api/map?z=&x=&y=     everything in one map tile, for a zoomed-in map
+//   GET /api/map?id=          the full post behind one pin
+//
+// All three are the same for every visitor, so the CDN answers nearly all of it.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const maxDuration = 30;
 
-// The anon role has a 3s statement timeout, and while an ingest run is writing
-// the sample query can hit it (logged as "[eventsDb/sample] canceling statement
-// due to statement timeout"). That used to hand every visitor in that window an
-// EMPTY globe — and an empty Navigate map with no pins — for their whole
-// session. Now: one retry, then the last good set from Redis.
-const LAST_GOOD_KEY = 'nova:map:lastgood';
+// The anon role has a 3s statement timeout, and while an ingest run is writing a
+// query can hit it. That used to hand every visitor in that window an EMPTY globe
+// for their whole session. Now: one retry, then the last good set from Redis.
+const LAST_GOOD_KEY = 'nova:map:lastgood:v2';
 const LAST_GOOD_TTL_S = 24 * 60 * 60;
 const RETRY_DELAY_MS = 400;
+const TILE_PIN_LIMIT = 2000;
+/** From this tile zoom on, places and things to do join the events. */
+const PLACES_FROM_TILE = 11;
 
-export async function GET() {
-  if (!dbReadEnabled) {
-    return NextResponse.json({ posts: [] }, { headers: { 'Cache-Control': 'no-store' } });
+const NO_STORE = { 'Cache-Control': 'no-store' };
+const cached = (s: number, stale: number) => ({ 'Cache-Control': `public, s-maxage=${s}, stale-while-revalidate=${stale}` });
+
+async function withRetry<T>(read: () => Promise<T>): Promise<T> {
+  try { return await read(); } catch {
+    await new Promise(r => setTimeout(r, RETRY_DELAY_MS));
+    return read();
   }
+}
+
+const logged = (err: unknown) => console.error(err instanceof Error ? err.message : '[api/map] failed');
+
+export async function GET(request: NextRequest) {
+  const q = request.nextUrl.searchParams;
+  if (q.has('id')) return onePost(q.get('id') ?? '');
+  if (q.has('z')) return oneTile(Number(q.get('z')), Number(q.get('x') ?? NaN), Number(q.get('y') ?? NaN));
+  return world();
+}
+
+async function onePost(id: string) {
+  if (!id || id.length > 300) return NextResponse.json({ error: 'bad id' }, { status: 400, headers: NO_STORE });
   try {
-    let posts = await sampleEventsWorldwide(450);
-    if (posts.length === 0) {
-      await new Promise(r => setTimeout(r, RETRY_DELAY_MS));
-      posts = await sampleEventsWorldwide(450);
-    }
-    if (posts.length === 0) {
-      const lastGood = await cacheGet<typeof posts>(LAST_GOOD_KEY);
-      if (lastGood?.length) {
-        // Served from the fallback — cache it only briefly so the edge picks up
-        // the live set again as soon as the database answers.
-        return NextResponse.json(
-          { posts: lastGood, count: lastGood.length, stale: true },
-          { headers: { 'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300' } },
-        );
-      }
-      return NextResponse.json({ posts: [], count: 0 }, { headers: { 'Cache-Control': 'no-store' } });
-    }
-    // Awaited: a serverless function can be frozen right after it responds,
-    // and a fire-and-forget write would then never land.
-    await cacheSet(LAST_GOOD_KEY, posts, LAST_GOOD_TTL_S);
-    return NextResponse.json(
-      { posts, count: posts.length },
-      // Cache hard at the edge — the worldwide set changes slowly and this is
-      // read by every Explore-tab open.
-      { headers: { 'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=3600' } },
-    );
-  } catch {
-    return NextResponse.json({ posts: [] }, { headers: { 'Cache-Control': 'no-store' } });
+    const post = await withRetry(() => readPostById(id));
+    if (!post) return NextResponse.json({ post: null }, { status: 404, headers: NO_STORE });
+    // The stored distance is from wherever the crawler searched, not from the
+    // reader. The client works out the real one.
+    delete post.distanceKm;
+    return NextResponse.json({ post }, { headers: cached(900, 3600) });
+  } catch (err) {
+    logged(err);
+    return NextResponse.json({ post: null }, { status: 503, headers: NO_STORE });
   }
+}
+
+async function oneTile(z: number, x: number, y: number) {
+  if (!isPinTile(z, x, y)) return NextResponse.json({ error: 'bad tile' }, { status: 400, headers: NO_STORE });
+  if (!dbReadEnabled) return NextResponse.json({ pins: [] }, { headers: NO_STORE });
+  try {
+    const rows = await withRetry(() => readPinsInBox(tileBox({ z, x, y }), {
+      eventsOnly: z < PLACES_FROM_TILE, limit: TILE_PIN_LIMIT,
+    }));
+    const pins = rows.filter(r => !isOver(r.event_date_raw)).map(r => rowToTuple(r)).filter((t): t is PinTuple => t !== null);
+    return NextResponse.json({ pins }, { headers: cached(900, 3600) });
+  } catch (err) {
+    // A failure is not an empty area: the client keeps what it has and retries.
+    logged(err);
+    return NextResponse.json({ error: 'unavailable' }, { status: 503, headers: NO_STORE });
+  }
+}
+
+async function world() {
+  if (!dbReadEnabled) return NextResponse.json({ pins: [], count: 0 }, { headers: NO_STORE });
+  try {
+    const rows = (await withRetry(readAllEventPins)).filter(r => !isOver(r.event_date_raw));
+    if (rows.length > 0) {
+      const pins = thinPins(rows);
+      const body = { pins, count: pins.reduce((n, p) => n + p[6], 0) };
+      // Awaited: a serverless function can be frozen right after it responds,
+      // and a fire-and-forget write would then never land.
+      await cacheSet(LAST_GOOD_KEY, body, LAST_GOOD_TTL_S);
+      return NextResponse.json(body, { headers: cached(900, 3600) });
+    }
+  } catch (err) { logged(err); }
+  const lastGood = await cacheGet<{ pins: PinTuple[]; count: number }>(LAST_GOOD_KEY).catch(() => null);
+  if (lastGood?.pins?.length) {
+    // Cached only briefly, so the live set returns as soon as the database does.
+    return NextResponse.json({ ...lastGood, stale: true }, { headers: cached(60, 300) });
+  }
+  return NextResponse.json({ pins: [], count: 0 }, { headers: NO_STORE });
 }

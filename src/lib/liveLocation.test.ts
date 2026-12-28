@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  decideLiveUpdate, metresBetween, coarse, restampDistances,
+  shouldCommit, geocodeWaitMs, shouldSwitchCity, metresBetween, coarse, restampDistances,
   COMMIT_MIN_M, REGEOCODE_MIN_INTERVAL_MS,
 } from './liveLocation';
 
@@ -14,44 +14,58 @@ describe('metresBetween', () => {
   });
 });
 
-describe('decideLiveUpdate', () => {
-  const t0 = 1_000_000;
-
-  it('commits and geocodes the very first fix', () => {
-    expect(decideLiveUpdate(north(0, 30), null, null, t0)).toEqual({ commit: true, regeocode: true });
+describe('shouldCommit', () => {
+  it('takes the very first fix, even a vague one', () => {
+    expect(shouldCommit(north(0, 30), null)).toBe(true);
+    expect(shouldCommit(north(0, 8_000), null)).toBe(true);
   });
-
-  it('ignores GPS jitter below the commit threshold', () => {
-    const d = decideLiveUpdate(north(COMMIT_MIN_M - 20, 30), north(0, 30), { at: t0, point: north(0) }, t0 + 5_000);
-    expect(d).toEqual({ commit: false, regeocode: false });
+  it('ignores GPS jitter, including jitter within a fix\'s own error', () => {
+    expect(shouldCommit(north(COMMIT_MIN_M - 20, 10), north(0, 10))).toBe(false);
+    expect(shouldCommit(north(200, 400), north(0, 30))).toBe(false);
   });
-
-  it('commits a real move but keeps the place name for a short walk', () => {
-    const d = decideLiveUpdate(north(200, 30), north(0, 30), { at: t0, point: north(0) }, t0 + 120_000);
-    expect(d).toEqual({ commit: true, regeocode: false });
+  it('commits a real move', () => {
+    expect(shouldCommit(north(120, 15), north(0, 15))).toBe(true);
   });
-
-  it('re-geocodes after moving far enough', () => {
-    const d = decideLiveUpdate(north(800, 30), north(0, 30), { at: t0, point: north(0) }, t0 + 120_000);
-    expect(d).toEqual({ commit: true, regeocode: true });
-  });
-
-  it('never geocodes more than once a minute, even in a fast car or train', () => {
-    const d = decideLiveUpdate(north(3_000, 30), north(0, 30), { at: t0, point: north(0) }, t0 + REGEOCODE_MIN_INTERVAL_MS - 1);
-    expect(d).toEqual({ commit: true, regeocode: false });
-  });
-
   it('takes a much sharper fix of the same spot', () => {
-    const d = decideLiveUpdate(north(10, 15), north(0, 900), { at: t0, point: north(0) }, t0 + 5_000);
-    expect(d.commit).toBe(true);
+    expect(shouldCommit(north(10, 15), north(0, 900))).toBe(true);
   });
-
-  it('drops fixes too vague to place the user', () => {
-    expect(decideLiveUpdate(north(5_000, 5_000), north(0, 30), null, t0)).toEqual({ commit: false, regeocode: false });
+  it('drops a vague fix that proves nothing', () => {
+    expect(shouldCommit(north(4_000, 5_000), north(0, 30))).toBe(false);
   });
-
+  it('follows an approximate-location iPhone from Vienna to Semmering', () => {
+    expect(shouldCommit({ lat: 47.6345, lng: 15.8296, accuracy: 6_000 }, { ...BASE, accuracy: 6_000 })).toBe(true);
+  });
   it('drops non-finite coordinates', () => {
-    expect(decideLiveUpdate({ lat: NaN, lng: 1 }, null, null, t0).commit).toBe(false);
+    expect(shouldCommit({ lat: NaN, lng: 1 }, null)).toBe(false);
+  });
+});
+
+describe('geocodeWaitMs', () => {
+  const t0 = 1_000_000;
+  const last = { at: t0, point: north(0) };
+  it('asks at once the first time, and after a real move', () => {
+    expect(geocodeWaitMs(north(0), null, t0)).toBe(0);
+    expect(geocodeWaitMs(north(800), last, t0 + 60_000)).toBe(0);
+  });
+  it('keeps the name for a short walk', () => {
+    expect(geocodeWaitMs(north(200), last, t0 + 120_000)).toBeNull();
+  });
+  it('postpones instead of forgetting when asked too soon', () => {
+    expect(geocodeWaitMs(north(3_000), last, t0 + 5_000)).toBe(REGEOCODE_MIN_INTERVAL_MS - 5_000);
+  });
+});
+
+describe('shouldSwitchCity', () => {
+  it('switches on arrival and when the app was just opened', () => {
+    expect(shouldSwitchCity({ speedKmh: null, msInNewCity: 0, kmFromShownCity: 1 })).toBe(true);
+    expect(shouldSwitchCity({ speedKmh: 4, msInNewCity: 0, kmFromShownCity: 1 })).toBe(true);
+  });
+  it('does not reload the feed for every village a train passes', () => {
+    expect(shouldSwitchCity({ speedKmh: 120, msInNewCity: 20_000, kmFromShownCity: 5 })).toBe(false);
+  });
+  it('switches anyway once settled or plainly somewhere else', () => {
+    expect(shouldSwitchCity({ speedKmh: 50, msInNewCity: 61_000, kmFromShownCity: 5 })).toBe(true);
+    expect(shouldSwitchCity({ speedKmh: 120, msInNewCity: 0, kmFromShownCity: 30 })).toBe(true);
   });
 });
 

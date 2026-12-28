@@ -14,6 +14,7 @@ import { initBrain, rankPosts, setBrainContext, flushBrain } from '@/lib/brain/c
 import { hasRealPhoto } from '@/lib/brain/features';
 import { chooseNudge, loadNudgeMemory, saveNudgeMemory, rememberNudge } from '@/lib/inAppNudge';
 import { postTitle } from '@/lib/postTitle';
+import { canHaveSnow, isSnowSeason } from '@/lib/season';
 import { splitLocal, relabelInTown } from '@/lib/localFirst';
 import { apiUrl } from '@/lib/apiBase';
 import PostComponent from './Post';
@@ -49,6 +50,7 @@ const DISCOVER_CHIP_CATS: { emoji: string; catKey: string; cat: Category }[] = [
   { emoji: '🐾',  catKey: 'pets',        cat: 'pets'      },
   { emoji: '👗',  catKey: 'fashion',     cat: 'fashion'   },
 ];
+const SNOW_CHIP = { emoji: '⛷️', catKey: 'snow', cat: 'snow' as Category };
 
 const PARTNER_CHIP_CATS: { emoji: string; label: string; cat: Category | null }[] = [
   { emoji: '✨',  label: 'All',           cat: null          },
@@ -287,6 +289,13 @@ export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOp
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [aiPosts.length]);
 
+  // Snow leads the chips in winter, waits at the end in summer, and stays out of
+  // places that never see any.
+  const discoverChips = useMemo(() => {
+    if (!canHaveSnow(location?.lat)) return DISCOVER_CHIP_CATS;
+    return isSnowSeason(location?.lat) ? [SNOW_CHIP, ...DISCOVER_CHIP_CATS] : [...DISCOVER_CHIP_CATS, SNOW_CHIP];
+  }, [location?.lat]);
+
   // Whether we know where the user is. Every tab shows ONLY real content —
   // without a city the server falls back to IP geolocation, and if that finds
   // nothing the feed shows an honest "pick your city" hero instead of filler.
@@ -297,9 +306,9 @@ export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOp
   // Where the user is, for the own-town / nearby-towns split (src/lib/localFirst).
   const userPlace = useMemo(
     () => (location?.city && Number.isFinite(location.lat) && Number.isFinite(location.lng)
-      ? { city: location.city, lat: location.lat, lng: location.lng, localKm: location.localKm }
+      ? { city: location.city, lat: location.lat, lng: location.lng, localKm: location.localKm, kind: location.kind }
       : null),
-    [location?.city, location?.lat, location?.lng, location?.localKm],
+    [location?.city, location?.lat, location?.lng, location?.localKm, location?.kind],
   );
 
   // Own town first, then the towns around it — ranking only ever reorders
@@ -728,7 +737,7 @@ export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOp
           {activeMainTab === 'discover' && (
             <div className="relative flex-shrink-0" style={{ borderBottom: '1px solid #1a1a24' }}>
             <div className="flex gap-2 px-4 py-3 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-              {DISCOVER_CHIP_CATS.map(({ emoji, catKey, cat }) => {
+              {discoverChips.map(({ emoji, catKey, cat }) => {
                 const isActive = activeChipCategory === cat;
                 const label = t.categories[catKey as keyof typeof t.categories] ?? catKey;
                 return (
@@ -912,7 +921,7 @@ export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOp
             <div className="flex items-center gap-2 px-4 py-2.5" style={{ background: 'rgba(139,92,246,0.05)', borderBottom: '1px solid #1a1a24' }}>
               <span className="text-sm leading-none">{greeting().emoji}</span>
               <span className="text-xs font-semibold" style={{ color: '#a78bfa' }}>
-                {greeting().text} — what&apos;s on in {location.city}
+                {greeting().text} — what&apos;s on in {location.kind === 'village' ? 'and around ' : ''}{location.city}
               </span>
               <div className="w-1.5 h-1.5 rounded-full ml-auto" style={{ background: '#22c55e' }} />
               <span className="text-xs" style={{ color: '#556' }}>Live</span>
@@ -1056,14 +1065,14 @@ export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOp
                           the town and nothing wider. */}
                       {item.localEmpty ? (
                         <>
-                          <p className="text-sm font-bold text-white">Nothing listed in {item.city} right now</p>
+                          <p className="text-sm font-bold text-white">Nothing listed in {location?.kind === 'village' ? 'and around ' : ''}{item.city} right now</p>
                           <p className="text-xs max-w-[260px]" style={{ color: '#888899' }}>
                             {item.city} looks quiet at the moment — here&apos;s what&apos;s on in the towns around it, closest first 👇
                           </p>
                         </>
                       ) : (
                         <>
-                          <p className="text-sm font-bold text-white">You&apos;ve seen everything in {item.city}!</p>
+                          <p className="text-sm font-bold text-white">You&apos;ve seen everything in {location?.kind === 'village' ? 'and around ' : ''}{item.city}!</p>
                           <p className="text-xs max-w-[260px]" style={{ color: '#888899' }}>
                             Keep scrolling for the towns around {item.city}, closest first 👇
                           </p>

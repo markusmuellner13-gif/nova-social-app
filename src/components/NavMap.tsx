@@ -2,10 +2,15 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react';
 import maplibregl from 'maplibre-gl';
+import type * as GeoJSON from 'geojson';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { X, Layers, Navigation, Volume2, VolumeX, LocateFixed, Car, Footprints, Flag, Palette } from 'lucide-react';
-import { Post, Category } from '@/types';
-import { tintDeep, paletteColor, fanOutStacked, COLOR_PAINT_PROPS } from '@/lib/mapTheme';
+import { Post } from '@/types';
+import { tintDeep, paletteColor, spreadStacked, COLOR_PAINT_PROPS } from '@/lib/mapTheme';
+import { CATEGORY_COLOR, CATEGORY_EMOJI } from '@/lib/categoryStyle';
+import { pinToPost } from '@/lib/mapPins';
+import { fetchFullPost, mapPins } from '@/lib/pinLoader';
+import { postImageUrl } from '@/lib/imageUrl';
 import { getPosition, watchPosition, geolocationAvailable, type GeoWatch } from '@/lib/geolocate';
 
 // ── Navigation themes ─────────────────────────────────────────────────────────
@@ -45,19 +50,8 @@ const DEFAULT_THEME = NAV_THEMES[0];
 // existed because each pin was a DOM node being repositioned every frame.
 const PIN_LIMIT = 400;
 
-const CATEGORY_COLOR: Record<Category, string> = {
-  travel: '#3b82f6', food: '#f97316', fashion: '#ec4899', sports: '#22c55e', art: '#a855f7',
-  tech: '#06b6d4', fitness: '#ef4444', music: '#8b5cf6', pets: '#f59e0b', lifestyle: '#10b981',
-  events: '#f43f5e', sightseeing: '#14b8a6', shops: '#d946ef', venues: '#f43f5e',
-  community: '#14b8a6', restaurants: '#fb923c', hotels: '#60a5fa', rentals: '#34d399',
-  outdoors: '#16a34a',
-};
-const CATEGORY_EMOJI: Record<Category, string> = {
-  travel: '✈️', food: '🍕', fashion: '👗', sports: '⚽', art: '🎨', tech: '💻', fitness: '💪',
-  music: '🎵', pets: '🐾', lifestyle: '🌟', events: '🎉', sightseeing: '🏛️', shops: '🛍️',
-  venues: '🎭', community: '🤝', restaurants: '🍽️', hotels: '🏨', rentals: '🚲',
-  outdoors: '🏞️',
-};
+// Where the round buttons start: clear of the notch, or a little off the edge.
+const TOP_BAR = 'max(calc(env(safe-area-inset-top, 0px) + 6px), 14px)';
 
 // OpenFreeMap vector tiles: free, no API key, no registration, commercial use
 // allowed, and already allowed by the CSP. This used to be CARTO's raster
@@ -125,6 +119,7 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
   const containerRef = useRef<HTMLDivElement>(null);
   // Posts backing the GPU pin layer, indexed by the feature's `idx` property.
   const pinPostsRef = useRef<Post[]>([]);
+  const unsubscribePinsRef = useRef<() => void>(() => {});
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const watchIdRef = useRef<GeoWatch | null>(null);
   const stepsRef = useRef<RouteStep[]>([]);
@@ -159,6 +154,19 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
   // Style + pin layers are up; theme/satellite effects wait for this so they
   // never try to paint a layer that doesn't exist yet.
   const [mapReady, setMapReady] = useState(false);
+
+  // A pin from the shared loader is only a title and a position; fetch the rest
+  // of the post once it is chosen. The position stays the pin's own.
+  const targetId = target && !target.image ? target.id : null;
+  useEffect(() => {
+    if (!targetId) return;
+    let stale = false;
+    void fetchFullPost(targetId).then(full => {
+      if (stale || !full) return;
+      setTarget(t => (t && t.id === targetId ? { ...full, location: { ...full.location!, ...t.location!, name: full.location?.name ?? t.location!.name } } : t));
+    });
+    return () => { stale = true; };
+  }, [targetId]);
 
   // Restore saved theme
   useEffect(() => {
@@ -238,7 +246,11 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
       zoom: 13,
       attributionControl: { compact: true },
     });
-    map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'bottom-right');
+    map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
+    // Under the buttons and the status line. At the bottom it sat on top of the
+    // route card, covering part of Start.
+    const corner = containerRef.current.querySelector<HTMLElement>('.maplibregl-ctrl-top-right');
+    if (corner) corner.style.top = `calc(${TOP_BAR} + 100px)`;
     mapRef.current = map;
 
     // Keep the canvas matched to its box: rotating the phone, the browser
@@ -256,79 +268,102 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
       // single biggest reason this map felt sticky. A GeoJSON source drawn by
       // the GPU costs effectively nothing to move, so we can show every nearby
       // pin and still pan at full frame rate.
-      const anchor = userLocation ?? (initialTarget?.location ?? posts[0]?.location);
-      const valid = posts.filter(p => p.location && Number.isFinite(p.location.lat) && Number.isFinite(p.location.lng));
-      const nearbyPosts = (!anchor || valid.length <= PIN_LIMIT)
-        ? valid
-        : valid
-            .map(p => ({ p, d: metresBetween(anchor.lat, anchor.lng, p.location!.lat, p.location!.lng) }))
-            .sort((a, b) => a.d - b.d)
-            .slice(0, PIN_LIMIT)
-            .map(x => x.p);
-
-      pinPostsRef.current = nearbyPosts;
-      const pinPositions = fanOutStacked(nearbyPosts.map(p => p.location!));
-      map.addSource('pins', {
-        type: 'geojson',
-        data: {
-          type: 'FeatureCollection',
-          features: nearbyPosts.map((p, i) => ({
-            type: 'Feature' as const,
-            id: i,
-            geometry: { type: 'Point' as const, coordinates: pinPositions[i] },
-            properties: {
-              idx: i,
-              color: CATEGORY_COLOR[p.category] ?? '#8b5cf6',
-              emoji: CATEGORY_EMOJI[p.category] ?? '📍',
-            },
-          })),
-        },
-      });
-      map.addLayer({
-        id: 'pins-circle',
-        type: 'circle',
-        source: 'pins',
-        paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 6, 14, 11, 18, 15],
-          'circle-color': ['get', 'color'],
-          'circle-stroke-width': 2,
-          'circle-stroke-color': '#ffffff',
-          'circle-opacity': 0.95,
-        },
-      });
-      // Emoji as GPU IMAGES, not text. A symbol layer's `text-field` needs an
-      // SDF glyph endpoint the inline raster style doesn't have (and SDF renders
-      // emoji monochrome anyway). Rasterising each category emoji once into a
-      // small texture gives real colour emoji, costs nothing to draw, and keeps
-      // the whole pin layer on the GPU.
-      const emojis = [...new Set(nearbyPosts.map(p => CATEGORY_EMOJI[p.category] ?? '📍'))];
-      for (const emoji of emojis) {
+      //
+      // The posts passed in come first; everything else we know about the area
+      // on screen joins from the shared pin loader as the map moves.
+      const loader = mapPins();
+      const addEmoji = (emoji: string) => {
+        // Emoji as GPU IMAGES, not text: SDF glyphs would draw them monochrome.
+        // Each one is rasterised once into a small texture.
         const id = `emoji-${emoji}`;
-        if (map.hasImage(id)) continue;
+        if (map.hasImage(id)) return;
         const size = 48;
         const cv = document.createElement('canvas');
         cv.width = cv.height = size;
         const ctx = cv.getContext('2d');
-        if (!ctx) continue;
+        if (!ctx) return;
         ctx.font = `${Math.round(size * 0.72)}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(emoji, size / 2, size / 2 + 1);
         map.addImage(id, ctx.getImageData(0, 0, size, size), { pixelRatio: 3 });
-      }
+      };
+      const buildPins = (): GeoJSON.FeatureCollection => {
+        const c = map.getCenter();
+        const near = (lat: number, lng: number) => metresBetween(c.lat, c.lng, lat, lng);
+        const own = posts.filter(p => p.location && Number.isFinite(p.location.lat) && Number.isFinite(p.location.lng));
+        const ownIds = new Set(own.map(p => p.id));
+        const others = loader.pins()
+          .filter(p => !ownIds.has(p.id))
+          .map(p => ({ p, d: near(p.lat, p.lng) }))
+          .sort((x, y) => x.d - y.d)
+          .slice(0, Math.max(0, PIN_LIMIT - own.length))
+          .map(x => pinToPost(x.p));
+        const shown = [...own, ...others];
+        pinPostsRef.current = shown;
+        const at = spreadStacked(shown.map(p => p.location!));
+        return {
+          type: 'FeatureCollection',
+          features: shown.map((p, i) => {
+            const emoji = CATEGORY_EMOJI[p.category] ?? '📍';
+            addEmoji(emoji);
+            return {
+              type: 'Feature' as const,
+              id: i,
+              geometry: { type: 'Point' as const, coordinates: at[i] },
+              properties: { idx: i, color: CATEGORY_COLOR[p.category] ?? '#8b5cf6', emoji },
+            };
+          }),
+        };
+      };
+      const redraw = () => {
+        if (mapRef.current !== map) return;
+        (map.getSource('pins') as maplibregl.GeoJSONSource | undefined)?.setData(buildPins());
+      };
+      const loadHere = () => {
+        const b = map.getBounds();
+        void loader.loadView(
+          { west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, map.getZoom());
+      };
+      map.addSource('pins', { type: 'geojson', data: buildPins() });
+      map.addLayer({
+        id: 'pins-circle',
+        type: 'circle',
+        source: 'pins',
+        paint: {
+          // Small enough zoomed out that a busy city centre doesn't become one blob.
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 12, 4.5, 14, 8, 15, 11, 18, 15],
+          'circle-color': ['get', 'color'],
+          'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 0.75, 14, 1.5, 15, 2],
+          'circle-stroke-color': '#ffffff',
+          'circle-opacity': 0.95,
+        },
+      });
       // Only once pins are big enough to read one — below that they stay dots.
       map.addLayer({
         id: 'pins-emoji',
         type: 'symbol',
         source: 'pins',
-        minzoom: 13,
+        minzoom: 14,
         layout: {
           'icon-image': ['concat', 'emoji-', ['get', 'emoji']],
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.7, 18, 1],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 14, 0.55, 15, 0.75, 18, 1],
           'icon-allow-overlap': true,
           'icon-ignore-placement': true,
         },
       });
+
+      unsubscribePinsRef.current = loader.subscribe(redraw);
+      // Only a real change of place needs a new selection of nearest pins — not
+      // the small nudges of following someone as they walk.
+      let drawnAt = map.getCenter();
+      map.on('moveend', () => {
+        loadHere();
+        const c = map.getCenter();
+        if (metresBetween(drawnAt.lat, drawnAt.lng, c.lat, c.lng) > 1500) { drawnAt = c; redraw(); }
+      });
+      loadHere();
+      void loader.loadWorld();
 
       const openPin = (e: maplibregl.MapLayerMouseEvent) => {
         const idx = e.features?.[0]?.properties?.idx;
@@ -360,6 +395,7 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
 
     return () => {
       resizeObserver?.disconnect();
+      unsubscribePinsRef.current();
       watchIdRef.current?.clear();
       map.remove();
       mapRef.current = null;
@@ -559,7 +595,7 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
 
     const coords = route.geometry.coordinates as [number, number][];
     const bounds = coords.reduce((bb, c) => bb.extend(c), new maplibregl.LngLatBounds(coords[0], coords[0]));
-    map.fitBounds(bounds, { padding: { top: 80, bottom: 230, left: 40, right: 40 }, maxZoom: 16, duration: 800 });
+    map.fitBounds(bounds, { padding: { top: 130, bottom: Math.round(map.getContainer().clientHeight * 0.45), left: 40, right: 40 }, maxZoom: 16, duration: 800 });
     return true;
   }, [profile, theme, ready]);
 
@@ -602,10 +638,11 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
   }, [userLocation, setUserMarker, drawRoute]);
 
   // Route whenever target or transport profile changes
+  // By place, not by object: filling in a pin's details must not plan it again.
   useEffect(() => {
     if (target) void buildRoute(target);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target, profile]);
+  }, [target?.id, target?.location?.lat, target?.location?.lng, profile]);
 
   // ── Live turn-by-turn guidance ────────────────────────────────────────────────
   const startGuidance = useCallback(() => {
@@ -670,7 +707,7 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
       <div ref={containerRef} style={{ position: 'absolute', inset: 0 }} />
 
       {/* Top bar */}
-      <div className="absolute top-0 left-0 right-0 flex items-center justify-between px-4 pt-12 pb-3 pointer-events-none">
+      <div className="absolute top-0 left-0 right-0 flex items-center justify-between px-4 pb-3 pointer-events-none" style={{ paddingTop: TOP_BAR }}>
         <button onClick={onClose}
           className="pointer-events-auto w-10 h-10 rounded-full flex items-center justify-center"
           style={{ background: 'rgba(13,18,28,0.92)', border: '1px solid rgba(255,255,255,0.12)', color: '#fff' }}>
@@ -698,7 +735,7 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
       {/* Theme picker */}
       {themePickerOpen && (
         <div className="absolute right-3 z-10 pointer-events-auto rounded-2xl p-2 flex flex-col gap-1"
-          style={{ top: 96, background: 'rgba(13,18,28,0.97)', border: '1px solid #2a2a38', backdropFilter: 'blur(20px)', minWidth: 170 }}>
+          style={{ top: `calc(${TOP_BAR} + 50px)`, background: 'rgba(13,18,28,0.97)', border: '1px solid #2a2a38', minWidth: 170 }}>
           <p className="px-2 py-1 text-[10px] font-bold uppercase tracking-widest" style={{ color: '#888899' }}>Navigation theme</p>
           {NAV_THEMES.map(t => (
             <button key={t.id} onClick={() => pickTheme(t)}
@@ -715,7 +752,7 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
       {/* Live guidance banner */}
       {navigating && nextStep && (
         <div className="absolute left-3 right-3 rounded-2xl px-4 py-3 flex items-center gap-3"
-          style={{ top: 70, background: theme.gradient, boxShadow: `0 8px 24px ${theme.accent}66` }}>
+          style={{ top: `calc(${TOP_BAR} + 50px)`, background: theme.gradient, boxShadow: `0 8px 24px ${theme.accent}66` }}>
           <Navigation size={20} color="#fff" />
           <span className="text-sm font-bold text-white flex-1">{nextStep}</span>
         </div>
@@ -724,7 +761,7 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
       {/* Routing status when not yet navigating */}
       {!navigating && nextStep && (
         <div className="absolute left-3 right-3 rounded-2xl px-4 py-2.5 flex items-center gap-2"
-          style={{ top: 70, background: 'rgba(13,18,28,0.92)', border: '1px solid #2a2a38' }}>
+          style={{ top: `calc(${TOP_BAR} + 50px)`, background: 'rgba(13,18,28,0.92)', border: '1px solid #2a2a38' }}>
           {routing && <span className="inline-block w-3 h-3 rounded-full border-2 border-t-transparent animate-spin flex-shrink-0" style={{ borderColor: `${theme.accent} transparent ${theme.accent} ${theme.accent}` }} />}
           <span className="text-xs font-semibold" style={{ color: routing ? '#a78bfa' : '#f87171' }}>{nextStep}</span>
         </div>
@@ -733,9 +770,11 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
       {/* Bottom route card */}
       {target && (
         <div className="absolute bottom-0 left-0 right-0 p-3">
-          <div className="rounded-2xl p-4" style={{ background: 'rgba(13,18,28,0.97)', border: '1px solid #2a2a38', backdropFilter: 'blur(20px)' }}>
+          <div className="rounded-2xl p-4" style={{ background: 'rgba(13,18,28,0.97)', border: '1px solid #2a2a38' }}>
             <div className="flex items-start gap-3 mb-3">
-              <img src={target.image} alt="" className="w-12 h-12 rounded-xl object-cover flex-shrink-0" />
+              {target.image
+                ? <img src={postImageUrl(target.image, 256)} alt="" className="w-12 h-12 rounded-xl object-cover flex-shrink-0" />
+                : <span className="w-12 h-12 rounded-xl flex-shrink-0 flex items-center justify-center text-xl" style={{ background: '#1a1a24' }}>{CATEGORY_EMOJI[target.category] ?? '📍'}</span>}
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-bold text-white truncate">{target.caption.split('\n')[0]}</p>
                 {target.location?.name && (

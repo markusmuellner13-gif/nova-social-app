@@ -11,6 +11,7 @@
 
 import { ApiPost, makeUser, proxyImage } from './shared';
 import { findVenuePhoto, osmTagImage } from './venuePhoto';
+import { SNOW_QUERY, describeSnow, pickSnowPlaces, snowExtras, snowKind } from './snow';
 import { upstreamPaused, pauseUpstream, retryAfterSeconds } from '@/lib/sourceBreaker';
 
 /** Every Overpass mirror is currently standing down after a 429/504. */
@@ -147,6 +148,9 @@ const OVERPASS_QUERIES: Record<string, string> = {
     relation["route"~"^(hiking|foot|bicycle|mtb)$"]["name"](around:RADIUS,LAT,LNG);
   );out body center;`,
 
+  // Snow — ski areas, lifts, sledging, cross-country, ice rinks (sources/snow.ts)
+  snow: SNOW_QUERY,
+
   // Travel — things to see + places to stay for visitors
   travel: `[out:json][timeout:12];(
     node["tourism"~"^(attraction|viewpoint|hotel|guest_house|information|gallery|museum)$"]["name"](around:RADIUS,LAT,LNG);
@@ -215,7 +219,8 @@ export async function fetchOverpassPlaces(lat: number, lng: number, category: st
         throw new Error(`Overpass ${res.status}`);
       }
       const d = await res.json() as { elements?: OverpassElement[] };
-      return (d.elements ?? []).filter(e => e.tags?.name);
+      const named = (d.elements ?? []).filter(e => e.tags?.name);
+      return cat === 'snow' ? pickSnowPlaces(named) : named;
     } catch (err) {
       lastErr = err instanceof Error ? err : new Error(String(err));
     }
@@ -498,10 +503,12 @@ export async function overpassToPost(
   const cuisine = (tags.cuisine ?? '').split(';')[0].replace(/_/g, ' ');
   const stars   = tags.stars ?? '';
   const phone   = tags.phone ?? tags['contact:phone'] ?? '';
-  const kind    = placeKind(tags);
+  const isSnow  = category === 'snow';
+  const kind    = isSnow ? snowKind(tags) : placeKind(tags);
 
   // Caption: a free, tag-written description (no LLM) unless the caller supplied one.
-  const desc = description && description.trim() ? description : describePlace(tags, city, el.id);
+  const desc = description && description.trim() ? description
+    : isSnow ? describeSnow(tags, city) : describePlace(tags, city, el.id);
 
   // A photo OF THIS PLACE. The full cascade lives in `venuePhoto.ts`: its own
   // OSM image tag → its own Wikidata entity → Google Places → its own website →
@@ -530,13 +537,16 @@ export async function overpassToPost(
     cuisine && isFoodCat ? `🍴 ${cuisine.charAt(0).toUpperCase()}${cuisine.slice(1)} cuisine` : '',
     stars && category === 'hotels' ? `⭐ ${stars}-star` : '',
     ...(category === 'outdoors' ? outdoorExtras(tags) : []),
+    ...(isSnow ? snowExtras(tags) : []),
     open === true ? '🟢 Open now' : open === false ? '🔴 Closed now' : '',
     hours ? `⏰ ${hours}` : '',
     phone ? `📞 ${phone}` : '',
   ].filter(Boolean).map(l => `\n${l}`).join('');
 
   return {
-    id: `osm_${el.id}`,
+    // Its own id: a ski shop is also a rental and a cable car also a sight, and
+    // one row per place would let whichever category was swept last own it.
+    id: isSnow ? `osm_snow_${el.id}` : `osm_${el.id}`,
     user: makeUser(name, domain || undefined),
     // A place's name IS its headline.
     title: name,

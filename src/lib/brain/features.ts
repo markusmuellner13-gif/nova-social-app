@@ -64,7 +64,7 @@ export function timeOfDayFit(category: string, hour: number): number {
   const night = hour >= 23 || hour < 6;
   switch (category) {
     case 'food': case 'restaurants':      return morning ? 0.7 : afternoon ? 0.9 : evening ? 1 : 0.4;
-    case 'fitness': case 'outdoors':      return morning ? 1 : afternoon ? 0.8 : evening ? 0.5 : 0.2;
+    case 'fitness': case 'outdoors': case 'snow':      return morning ? 1 : afternoon ? 0.8 : evening ? 0.5 : 0.2;
     case 'sightseeing': case 'travel':    return morning ? 0.9 : afternoon ? 1 : evening ? 0.5 : 0.2;
     case 'music': case 'events':          return morning ? 0.3 : afternoon ? 0.6 : evening ? 1 : 0.8;
     case 'shops': case 'fashion':         return morning ? 0.7 : afternoon ? 1 : evening ? 0.6 : 0.1;

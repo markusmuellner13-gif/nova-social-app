@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { cacheGet, cacheSet, cacheIncr } from '@/lib/serverCache';
+import { cacheGet, cacheSet } from '@/lib/serverCache';
+import { kindOf, localKmFor, type PlaceKind } from '@/lib/placeKind';
+import { nominatimAllowed, reverseGeocode } from '@/lib/sources/reverseGeocode';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // City autocomplete proxy.
@@ -11,7 +13,8 @@ import { cacheGet, cacheSet, cacheIncr } from '@/lib/serverCache';
 // Redis cache so popular queries (rome, milan, …) are served instantly and we
 // stay polite to OSM. Rate limiting is enforced by middleware (read tier).
 //
-// GET /api/geocode?q=rom → { results: [{ city, country, countryCode, lat, lng }] }
+// GET /api/geocode?q=rom         → { results: [{ city, country, countryCode, lat, lng }] }
+// GET /api/geocode?lat=…&lng=…   → { place: { city, area, kind, localKm, … } | null }
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const runtime = 'nodejs';
@@ -20,6 +23,8 @@ interface NominatimResult {
   lat: string;
   lon: string;
   display_name: string;
+  addresstype?: string;
+  extratags?: Record<string, string> | null;
   address?: {
     city?: string; town?: string; village?: string; municipality?: string;
     county?: string; state?: string; country?: string; country_code?: string;
@@ -36,23 +41,29 @@ export interface GeocodeCity {
   label: string;
   district?: string;
   localKm?: number;
+  kind?: PlaceKind;
 }
 
-// A proper city spans a wider "local" ring than a town/village (whose tighter,
-// district-sized ring pulls in neighbouring villages but stops short of the
-// separate big city next door). Worldwide-safe — driven by the admin level.
-const METRO_LOCAL_KM = 22;
-const TOWN_LOCAL_KM  = 16;
-
-// Just under Nominatim's "max 1 request/second" policy, app-wide.
-const NOMINATIM_PER_MINUTE = 50;
-
 export async function GET(request: NextRequest) {
-  const raw = (new URL(request.url).searchParams.get('q') || '').trim();
+  const params = new URL(request.url).searchParams;
+
+  if (params.has('lat') || params.has('lng')) {
+    const lat = Number(params.get('lat')), lng = Number(params.get('lng'));
+    if (!params.get('lat') || !params.get('lng') || !Number.isFinite(lat) || !Number.isFinite(lng)
+      || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      return NextResponse.json({ error: 'lat and lng are required' }, { status: 400 });
+    }
+    const place = await reverseGeocode(lat, lng);
+    return NextResponse.json({ place }, {
+      headers: { 'Cache-Control': place ? 'public, max-age=300, s-maxage=3600' : 'no-store' },
+    });
+  }
+
+  const raw = (params.get('q') || '').trim();
   const q = raw.slice(0, 80);
   if (q.length < 2) return NextResponse.json({ results: [] });
 
-  const cacheKey = `nova:geocode:v1:${q.toLowerCase()}`;
+  const cacheKey = `nova:geocode:v2:${q.toLowerCase()}`;
   const cached = await cacheGet<GeocodeCity[]>(cacheKey);
   if (cached) {
     return NextResponse.json({ results: cached }, { headers: { 'x-nova-cache': 'HIT' } });
@@ -64,9 +75,7 @@ export async function GET(request: NextRequest) {
   // it on purpose) could get Nova banned from Nominatim, breaking city search
   // for everyone. Over the ceiling, answer "nothing found right now" and do not
   // cache that, so the search works again a moment later.
-  const minute = Math.floor(Date.now() / 60_000);
-  const callsThisMinute = await cacheIncr(`nova:geocode:upstream:${minute}`, 120);
-  if (callsThisMinute !== null && callsThisMinute > NOMINATIM_PER_MINUTE) {
+  if (!(await nominatimAllowed())) {
     return NextResponse.json({ results: [], busy: true }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
@@ -74,7 +83,7 @@ export async function GET(request: NextRequest) {
   try {
     const res = await fetch(
       `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}` +
-      `&format=json&addressdetails=1&limit=8&accept-language=en`,
+      `&format=json&addressdetails=1&extratags=1&limit=8&accept-language=en`,
       {
         headers: {
           // Nominatim requires a genuine, identifying UA per its usage policy.
@@ -104,7 +113,7 @@ export async function GET(request: NextRequest) {
     const lat = parseFloat(r.lat);
     const lng = parseFloat(r.lon);
     if (Number.isNaN(lat) || Number.isNaN(lng)) continue;
-    const isMetro = Boolean(a.city);
+    const kind = kindOf({ addresstype: r.addresstype, address: a as Record<string, string>, extratags: r.extratags });
     const district = a.county || a.state_district || a.city_district || a.region || '';
     results.push({
       city, country,
@@ -112,7 +121,7 @@ export async function GET(request: NextRequest) {
       lat, lng,
       label: r.display_name,
       district: district && district !== city ? district : undefined,
-      localKm: isMetro ? METRO_LOCAL_KM : TOWN_LOCAL_KM,
+      kind, localKm: localKmFor(kind),
     });
   }
 

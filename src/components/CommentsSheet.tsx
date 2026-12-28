@@ -79,7 +79,7 @@ export default function CommentsSheet({ post, onClose }: Props) {
       animate={{ y: 0 }}
       exit={{ y: '100%' }}
       transition={{ type: 'spring', stiffness: 300, damping: 35 }}
-      className="fixed inset-x-0 bottom-0 z-40"
+      className="fixed inset-x-0 bottom-0 z-50"
       style={{ height: '85dvh' }}
     >
     {/* The outer layer slides the sheet in and out; this one follows the
@@ -193,8 +193,10 @@ export default function CommentsSheet({ post, onClose }: Props) {
 
       {/* Comment input — signed-in users only, so every comment is a real person */}
       <div
-        className="flex items-center gap-3 px-4 py-3 flex-shrink-0"
-        style={{ borderTop: '1px solid #1e1e2a', background: '#0d0d16' }}
+        className="flex items-center gap-3 px-4 pt-3 flex-shrink-0"
+        // The sheet covers the bottom bar (it used to run underneath it, which hid
+        // this row), so it has to clear the home indicator itself.
+        style={{ borderTop: '1px solid #1e1e2a', background: '#0d0d16', paddingBottom: 'calc(12px + var(--nova-inset-b))' }}
       >
         {!isSupabaseEnabled ? (
           <p className="flex-1 text-xs text-center py-1" style={{ color: '#555566' }}>

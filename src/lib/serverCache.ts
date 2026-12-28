@@ -61,7 +61,7 @@ export function eventsCacheKey(params: {
 export function cacheTtl(source: string, category: string): number {
   if (source === 'fallback')        return 90;          // low quality — expire fast
   if (category === 'sightseeing')   return 6 * 3600;    // landmarks barely change
-  if (['shops', 'venues', 'restaurants', 'hotels', 'rentals'].includes(category)) return 6 * 3600;
+  if (['shops', 'venues', 'restaurants', 'hotels', 'rentals', 'outdoors', 'snow'].includes(category)) return 6 * 3600;
   if (source === 'tourism')         return 30 * 60;
   return 5 * 60;                                          // events / music / sports
 }

@@ -3,11 +3,15 @@ import { isCronRequest } from '@/lib/cronAuth';
 import { dbWriteEnabled, upsertEvents, postToRow } from '@/lib/eventsDb';
 import {
   searchRealEventsWithClaude, claudeAvailable, ClaudeUnavailableError,
-  AI_SEARCH_TIMEOUT_MS, AI_SEARCH_MIN_MS,
+  AI_SEARCH_MIN_MS,
 } from '@/lib/sources/claudeAI';
+import { loadLearnedTowns, mergeTowns, type Town } from '@/lib/brain/towns';
+import { buildSweepQueue } from '@/lib/demand';
+import { readCursor, writeCursor, timeDerivedCursor } from '@/lib/ingestCursor';
+import { villagesInSeason } from '@/lib/villages';
 import { dropExpired, dedupePosts, todayStr } from '@/lib/sources/shared';
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SMALL-TOWN ingestion — the kind of events that never make it onto ticket
@@ -47,6 +51,19 @@ const TOWNS: [string, string, number, number][] = [
   ['Como',             'Italy',   45.8081, 9.0852],
 ];
 
+// Which places a run takes. People's own towns and the home list form one short
+// rotation, the worldwide villages (ski resorts in season first) a long one, and
+// three of every four searches go to the first.
+//
+// Before this the job always began at the top of TOWNS, so the nightly run only
+// ever refreshed the first two towns.
+const CURSOR_KEY = 'towns';
+// A search with its reading costs around 5 cents, and the whole app shares
+// AI_DAILY_BUDGET_USD — the chat must still have some left in the morning.
+const TOWNS_PER_RUN = 4;
+const SEARCH_TIMEOUT_MS = 55_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export async function GET(request: NextRequest) {
   // Fails CLOSED when no secret is configured — see src/lib/cronAuth.ts.
   if (!isCronRequest(request)) {
@@ -61,11 +78,12 @@ export async function GET(request: NextRequest) {
   if (!(await claudeAvailable())) {
     return NextResponse.json({
       ok: true, ingested: 0, processed: 0, offset: 0, nextOffset: null,
-      total: TOWNS.length, done: true, skipped: 'anthropic_unavailable',
+      total: 0, done: true, skipped: 'anthropic_unavailable',
     });
   }
 
   const sp = new URL(request.url).searchParams;
+  const explicitOffset = sp.has('offset');
   const offset = Math.max(0, parseInt(sp.get('offset') || '0', 10));
   const count = Math.max(4, Math.min(12, parseInt(sp.get('count') || '10', 10)));
   const today = todayStr();
@@ -80,21 +98,37 @@ export async function GET(request: NextRequest) {
   // So each town's search now gets what is actually LEFT under the ceiling, and
   // when that is less than a search needs we stop and let the next invocation
   // start it with a full window. Same fix the main ingest route already carries.
+  //
+  // A driven run (?offset, from the GitHub workflow) keeps the short ceiling:
+  // its caller hangs up after 90 seconds.
   const startedAt = Date.now();
-  const SLICE_CEILING_MS = 54_000;   // platform kills at 60
+  const SLICE_CEILING_MS = explicitOffset ? 54_000 : 280_000;
   const TAIL_RESERVE_MS = 6_000;     // the upsert after the search returns
 
-  let ingested = 0, processed = 0;
+  const home: Town[] = TOWNS.map(([city, country, lat, lng]) => ({ city, country, lat, lng }));
+  const learned = (await loadLearnedTowns(40).catch(() => [])) as Town[];
+  const near = mergeTowns(home, learned);
+  const far = villagesInSeason().filter(v => mergeTowns(near, [v]).length > near.length);
+  const cursor = explicitOffset ? null : await readCursor(CURSOR_KEY);
+  const startHot = cursor?.hot ?? timeDerivedCursor(DAY_MS, 3);
+  const startCold = cursor?.cold ?? timeDerivedCursor(DAY_MS, 1);
+  const plan = explicitOffset
+    ? [...near, ...far].slice(offset, offset + TOWNS_PER_RUN).map(item => ({ item, from: 'hot' as const }))
+    : buildSweepQueue<Town>(near, far, startHot, startCold, TOWNS_PER_RUN);
+  const total = near.length + far.length;
+
+  let ingested = 0, processed = 0, hotDone = 0, coldDone = 0;
   const errors: string[] = [];
-  let i = offset;
-  for (; i < TOWNS.length; i++) {
+  const visited: string[] = [];
+  let i = 0;
+  for (; i < plan.length; i++) {
     const searchBudget = Math.min(
-      AI_SEARCH_TIMEOUT_MS,
+      SEARCH_TIMEOUT_MS,
       startedAt + SLICE_CEILING_MS - TAIL_RESERVE_MS - Date.now(),
     );
     if (searchBudget < AI_SEARCH_MIN_MS) break;
 
-    const [city, country, lat, lng] = TOWNS[i];
+    const { city, country, lat, lng } = plan[i].item;
     try {
       const posts = await searchRealEventsWithClaude(
         city, country, today, count, 0, 'events', apiKey,
@@ -108,6 +142,8 @@ export async function GET(request: NextRequest) {
         });
       }
       processed++;
+      visited.push(city);
+      if (plan[i].from === 'hot') hotDone++; else coldDone++;
     } catch (err) {
       // The account ran dry mid-run: every remaining town would fail the same
       // way. Stop here and report an honest resume point.
@@ -117,12 +153,18 @@ export async function GET(request: NextRequest) {
       }
       errors.push(`${city}:${err instanceof Error ? err.message : 'err'}`);
       processed++;
+      // Moves on past a town that fails, or it would block the rotation for good.
+      if (plan[i].from === 'hot') hotDone++; else coldDone++;
     }
   }
 
-  const done = i >= TOWNS.length;
+  if (!explicitOffset && hotDone + coldDone > 0) {
+    await writeCursor(CURSOR_KEY, { hot: startHot + hotDone, cold: startCold + coldDone });
+  }
+
+  const done = !explicitOffset || offset + i >= total;
   return NextResponse.json({
-    ok: true, ingested, processed, offset, nextOffset: done ? null : i,
-    total: TOWNS.length, done, errors: errors.slice(0, 6),
+    ok: true, ingested, processed, offset, nextOffset: done ? null : offset + i,
+    total, done, visited, errors: errors.slice(0, 6),
   });
 }

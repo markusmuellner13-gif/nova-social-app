@@ -119,6 +119,27 @@ const PALETTES: Record<string, PaletteRule[]> = {
     [/^boundary/, '#4a3520'],
     [/^(background|landuse_)/, '#79b956'],
   ],
+  // The Explore globe: night-blue water, deep green land, and streets bright
+  // enough to follow once you are down at town level. For OpenFreeMap's `dark`
+  // style, whose own greys are nearly indistinguishable on a phone outdoors.
+  globe: [
+    [/^water/, '#10304f'],
+    [/^building/, '#28402f'],
+    [/^highway_motorway/, '#c98a3c'],
+    [/^highway_major_casing/, '#24362c'],
+    [/^highway_major/, '#93a08f'],
+    [/^highway_minor/, '#5f7466'],
+    [/^highway_path/, '#4d6354'],
+    [/^railway.*dashline/, '#1b3325'],
+    [/^railway/, '#5b6a63'],
+    [/^aeroway/, '#3a4d49'],
+    [/^(landcover_wood|landuse_park)/, '#1f4a2f'],
+    [/^landcover_(ice|glacier)/, '#8fb3c9'],
+    [/^landuse_residential/, '#223b2d'],
+    [/^road_/, '#1b3325'],
+    [/^boundary/, '#6f9a80'],
+    [/^background/, '#1b3325'],
+  ],
 };
 
 /** The palette colour for one ground layer, or undefined to fall back to the tint. */
@@ -157,6 +178,68 @@ export function fanOutStacked(points: { lat: number; lng: number }[]): [number, 
     idxs.forEach((idx, k) => {
       const a = (2 * Math.PI * k) / idxs.length;
       out[idx] = [lng + dLng * Math.cos(a), lat + dLat * Math.sin(a)];
+    });
+  }
+  return out;
+}
+
+// ── The Explore globe's style ────────────────────────────────────────────────
+
+interface StyleLayerLike { id: string; type: string; paint?: Record<string, unknown> }
+
+/**
+ * Recolour OpenFreeMap's `dark` style for the globe, before MapLibre ever sees
+ * it — so the first frame already has the right colours and nothing is repainted.
+ * Wood keeps no fill-pattern: a pattern would win over the colour.
+ */
+export function globeStyle<T extends { layers: StyleLayerLike[] }>(style: T): T {
+  return {
+    ...style,
+    layers: style.layers.map(layer => {
+      const paint = { ...(layer.paint ?? {}) };
+      if (layer.type === 'symbol') {
+        if (/^(place|highway_name|water_name)/.test(layer.id)) {
+          paint['text-color'] = /^place_(country|city|town)/.test(layer.id) ? '#f1f5f9' : /^water/.test(layer.id) ? '#8fb7dd' : '#c3d0c8';
+          paint['text-halo-color'] = 'rgba(6,16,24,0.85)';
+          paint['text-halo-width'] = 1.3;
+        }
+        return { ...layer, paint };
+      }
+      const color = paletteColor('globe', layer.id, layer.type);
+      if (color) {
+        for (const prop of COLOR_PAINT_PROPS[layer.type] ?? []) {
+          if (prop === `${layer.type}-color` || paint[prop] !== undefined) paint[prop] = color;
+        }
+        delete paint['fill-pattern'];
+      }
+      return { ...layer, paint };
+    }),
+  };
+}
+
+/**
+ * Like fanOutStacked, for the crowds the globe shows: hundreds of events that
+ * only know their city all sit on one point. A ring that size overlaps itself,
+ * so big stacks fill a disc (sunflower spiral) with roughly even spacing.
+ */
+export function spreadStacked(points: { lat: number; lng: number }[]): [number, number][] {
+  const out = fanOutStacked(points);
+  const groups = new Map<string, number[]>();
+  points.forEach((p, i) => {
+    const key = `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
+    const g = groups.get(key);
+    if (g) g.push(i); else groups.set(key, [i]);
+  });
+  const GOLDEN = Math.PI * (3 - Math.sqrt(5));
+  for (const idxs of groups.values()) {
+    if (idxs.length <= 16) continue;
+    const { lat, lng } = points[idxs[0]];
+    // 26 m apart, tighter for the really big crowds so they stay within 450 m.
+    const step = Math.min(26, 450 / Math.sqrt(idxs.length));
+    const mPerLng = 111_320 * Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+    idxs.forEach((idx, k) => {
+      const r = step * Math.sqrt(k + 0.5), a = k * GOLDEN;
+      out[idx] = [lng + (r * Math.cos(a)) / mPerLng, lat + (r * Math.sin(a)) / 111_320];
     });
   }
   return out;

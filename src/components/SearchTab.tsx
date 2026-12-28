@@ -6,19 +6,20 @@ import { NAV_CLEARANCE } from './BottomNav';
 import { Search, X, Hash, TrendingUp, Flame, MapPin, Loader2, Navigation2, ExternalLink } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { Post, Category } from '@/types';
-import CommentsSheet from './CommentsSheet';
+import PostViewer from './PostViewer';
+import { postTitle } from '@/lib/postTitle';
 import { useLanguage } from '@/context/LanguageContext';
 import { useApp } from '@/context/AppContext';
 import { apiUrl } from '@/lib/apiBase';
 import { postImageUrl } from '@/lib/imageUrl';
 import { coverBackground } from '@/components/PostImage';
-import { coarse } from '@/lib/liveLocation';
+import { coarse, restampDistances } from '@/lib/liveLocation';
 
 type MapProvider = 'nova' | 'google';
 
 const WorldMap = dynamic(() => import('./WorldMap'), {
   ssr: false,
-  loading: () => <div className="w-full rounded-2xl shimmer" style={{ height: 340 }} />,
+  loading: () => <div className="w-full rounded-2xl shimmer" style={{ height: 'clamp(380px, 56svh, 560px)' }} />,
 });
 
 const NavMap = dynamic(() => import('./NavMap'), { ssr: false });
@@ -35,6 +36,7 @@ const CATEGORY_EMOJIS: { id: Category; emoji: string }[] = [
   { id: 'pets',      emoji: '🐾' },
   { id: 'lifestyle', emoji: '🌟' },
   { id: 'outdoors',  emoji: '🏞️' },
+  { id: 'snow',      emoji: '⛷️' },
   { id: 'events',    emoji: '🎉' },
 ];
 
@@ -57,7 +59,6 @@ export default function SearchTab() {
   const [activeCategory, setActiveCategory] = useState<Category | null>(null);
   const [focused, setFocused] = useState(false);
   const [selectedPost, setSelectedPost] = useState<Post | null>(null);
-  const [mapPosts, setMapPosts] = useState<Post[]>([]);
   const [showNav, setShowNav] = useState(false);
   const [navTarget, setNavTarget] = useState<Post | null>(null);
   const [localHotPosts, setLocalHotPosts] = useState<Post[]>([]);
@@ -65,36 +66,6 @@ export default function SearchTab() {
   const [mapProvider, setMapProvider] = useState<MapProvider>('nova');
   const inputRef = useRef<HTMLInputElement>(null);
   const prevCityRef = useRef<string | null>(null);
-
-  // Real, live events worldwide for the globe map. We track the load state so a
-  // globe that genuinely has no pins can say WHY ("couldn't reach the live map")
-  // instead of sitting there claiming "0 live events", which reads as broken.
-  const [mapState, setMapState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
-  // This tab now stays mounted for the whole session, so one failed load would
-  // have meant no pins (globe AND Navigate map) until the app was reopened —
-  // a couple of spaced retries cover a database that was briefly busy.
-  useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const RETRY_DELAYS_MS = [4_000, 15_000];
-    const load = (attempt: number) => {
-      fetch(apiUrl('/api/map'))
-        .then(res => (res.ok ? res.json() : null))
-        .then((data: { posts?: Post[] } | null) => {
-          if (cancelled) return;
-          const real = data?.posts ?? [];
-          if (real.length > 0) { setMapPosts(real); setMapState('ready'); return; }
-          throw new Error('empty');
-        })
-        .catch(() => {
-          if (cancelled) return;
-          if (attempt < RETRY_DELAYS_MS.length) timer = setTimeout(() => load(attempt + 1), RETRY_DELAYS_MS[attempt]);
-          else setMapState('unavailable');
-        });
-    };
-    load(0);
-    return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, []);
 
   // Fetch location-specific "Hot Right Now" posts whenever the city changes
   const fetchLocalHot = useCallback(async () => {
@@ -128,9 +99,6 @@ export default function SearchTab() {
 
   useEffect(() => { void fetchLocalHot(); }, [fetchLocalHot]);
 
-  // Real live events only — while the worldwide feed loads the globe just shows
-  // the map itself, never placeholder pins.
-  const globePosts = mapPosts;
   // Rounded (~1 km) and memoised: with live location the position updates as
   // the user walks, and the globe shouldn't re-spin for every few hundred metres.
   const focusLat = location ? coarse(location.lat) : null;
@@ -140,17 +108,9 @@ export default function SearchTab() {
     [focusLat, focusLng],
   );
 
-  // The Navigate map: the user's own local posts first (Hot in <city>), then
-  // the worldwide sample. The sample is the 450 most popular events on Earth,
-  // so on its own a city-level map often had no pin in view at all.
-  const navPosts = useMemo(() => {
-    const seen = new Set<string>();
-    return [...localHotPosts, ...globePosts].filter(p => {
-      if (!p.location || seen.has(p.id)) return false;
-      seen.add(p.id);
-      return true;
-    });
-  }, [localHotPosts, globePosts]);
+  // The Navigate map: the user's own local posts first (Hot in <city>). The rest
+  // of the pins around them it loads itself (lib/pinLoader).
+  const navPosts = useMemo(() => localHotPosts.filter(p => p.location), [localHotPosts]);
   // The map's blue dot and fallback route origin need the precise position,
   // not the ~1 km-rounded one the globe spins to.
   const exactLat = location?.lat;
@@ -291,9 +251,7 @@ export default function SearchTab() {
                   {mapProvider === 'nova' ? (
                     <>
                       <WorldMap
-                        posts={globePosts}
-                        state={mapState}
-                        onPostOpen={setSelectedPost}
+                        onPostOpen={p => setSelectedPost(restampDistances([p], location?.lat, location?.lng)[0])}
                         focus={globeFocus}
                         onNavigate={(p) => { setNavTarget(p); setShowNav(true); }}
                       />
@@ -409,15 +367,17 @@ export default function SearchTab() {
         />
       )}
 
-      {/* Post detail sheet */}
+      {/* The tapped post, full screen with everything the feed's card can do. It
+          used to open only the comments, whose input the bottom bar covered. */}
       <AnimatePresence>
         {selectedPost && (
-          <>
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-              className="fixed inset-0 z-30" style={{ background: 'rgba(0,0,0,0.5)' }}
-              onClick={() => setSelectedPost(null)} />
-            <CommentsSheet post={selectedPost} onClose={() => setSelectedPost(null)} />
-          </>
+          <PostViewer
+            key={selectedPost.id}
+            posts={[selectedPost]}
+            startId={selectedPost.id}
+            title={postTitle(selectedPost)}
+            onClose={() => setSelectedPost(null)}
+          />
         )}
       </AnimatePresence>
     </>

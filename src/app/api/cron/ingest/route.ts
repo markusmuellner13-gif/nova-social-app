@@ -12,6 +12,8 @@ import {
 import { loadLearnedTowns, mergeTowns } from '@/lib/brain/towns';
 import { readCursor, writeCursor, timeDerivedCursor } from '@/lib/ingestCursor';
 import { scheduleTier } from './schedule';
+import { villagesInSeason, villageCategories } from '@/lib/villages';
+import { isSnowSeason } from '@/lib/season';
 import { appOrigin } from '@/lib/appOrigin';
 
 // 300s, not 60. The old value was the HOBBY plan's cap, and this project has
@@ -157,7 +159,7 @@ const LEARNED_TOWNS_MAX = 60;
 
 const SLOW_CATEGORIES = [
   'sightseeing', 'restaurants', 'hotels', 'rentals', 'shops',
-  'food', 'fitness', 'lifestyle', 'tech', 'fashion', 'travel', 'pets', 'outdoors',
+  'food', 'fitness', 'lifestyle', 'tech', 'fashion', 'travel', 'pets', 'outdoors', 'snow',
 ];
 const CATEGORIES = [...FAST_CATEGORIES, ...SLOW_CATEGORIES];
 
@@ -223,8 +225,22 @@ export async function GET(request: NextRequest) {
   );
   for (const { city, country, lat, lng } of towns) {
     for (const category of cats) {
+      if (category === 'snow' && !isSnowSeason(lat)) continue;
       const pages = FAST_CATEGORIES.includes(category) ? EXTRA_PAGES : 1;
       for (let page = 0; page < pages; page++) built.push({ city, country, lat, lng, category, page });
+    }
+  }
+
+  // Ski resorts and tourist villages worldwide (lib/villages.ts). One page each:
+  // a village doesn't have a page two, and this list is as long as the cities'.
+  // Their restaurants and sights are read live from OpenStreetMap when somebody
+  // opens the app there, so only what takes searching is stored ahead.
+  const villages = villagesInSeason().filter(v => mergeTowns(towns, [v]).length > towns.length);
+  if (tier !== 'slow') {
+    for (const v of villages) {
+      for (const category of villageCategories(v)) {
+        built.push({ city: v.city, country: v.country, lat: v.lat, lng: v.lng, category, page: 0 });
+      }
     }
   }
 
@@ -417,7 +433,10 @@ export async function GET(request: NextRequest) {
             geoAttempted += geo.attempted;
           }
 
-          const rows = curated.map(p => postToRow(p, sourceOf(p.id), country));
+          const rows = curated.map(p => postToRow(p, sourceOf(p.id), country,
+            // Slopes and lifts don't come and go within days like an undated listing
+            // might; keep them until the sweep comes round again.
+            category === 'snow' ? 14 : undefined));
           // The write gets an explicit slice of the remaining time. Without one it
           // had no timeout at all, and a write stuck behind a lock held the
           // function until the platform killed it — losing the slice AND its
@@ -495,7 +514,7 @@ export async function GET(request: NextRequest) {
         // traffic — the queue the timing-out upserts were stuck behind. See the
         // measurements in src/lib/eventsDb.ts.
         purged = await purgeExpiredEvents({
-          knownCentres: towns.map(({ city, lat, lng }) => ({ city, lat, lng })),
+          knownCentres: [...towns, ...villages].map(({ city, lat, lng }) => ({ city, lat, lng })),
         }).catch(() => 0);
 
         // Feed curation outcomes into the source-reliability learner too, so the

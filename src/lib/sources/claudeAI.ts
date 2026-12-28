@@ -7,6 +7,7 @@ import { upstreamPaused, pauseUpstream, retryAfterSeconds } from '@/lib/sourceBr
 import { aiSpendExceeded, recordAiSpend, type ClaudeUsage } from '@/lib/aiBudget';
 import { cacheGet, cacheSet } from '@/lib/serverCache';
 import { createHash } from 'node:crypto';
+import { isSnowSeason } from '@/lib/season';
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const MODEL = 'claude-haiku-4-5-20251001';
@@ -210,6 +211,7 @@ const CATEGORY_GUIDANCE: Record<string, string> = {
   hotels:      'hotel deals, spa weekends, rooftop bar events, special stay packages, boutique hotel openings',
   rentals:     'bike rental tours, e-scooter offers, boat rental experiences, ski equipment rental deals, car sharing offers',
   outdoors:    'guided hikes, mountain trails, lake swimming spots, river kayaking, cycling routes, nature walks, scenic viewpoints, national park visits',
+  snow:        'ski and snowboard races, World Cup events, ski openings, torchlight descents, night skiing, sledging evenings, ice skating, après-ski concerts, winter and Christmas markets, snow festivals, guided snowshoe tours',
 };
 
 // The web-search call is the slowest thing the app does (it is doing several
@@ -231,7 +233,8 @@ export async function searchRealEventsWithClaude(
 - Search "${city} official tourism website events" and "${city} tourismus veranstaltungen" (use the local language of ${country} too)
 - Check the city's official website event calendar and the regional tourism board for ${city}
 - Focus on what locals and tourism boards promote: festivals, seasonal celebrations, wine/food festivals, open-air concerts, christmas/easter markets, city fairs, spa & culture events
-These tourism-board events are often missing from ticket platforms — they are exactly what we want.`
+These tourism-board events are often missing from ticket platforms — they are exactly what we want.${isSnowSeason(userLat) ? `
+- It is winter there: also look for ski openings and races, night skiing, torchlight descents, sledging evenings, ice rinks, snow festivals, après-ski concerts and Christmas/winter markets, on the ski area's own website too` : ''}`
     : `Good sources: the official ${city} tourism website and city event calendar (search in the local language of ${country} too, e.g. "veranstaltungen", "eventos", "événements"), Eventbrite, local newspapers, venue websites.`;
 
   const prompt = `Search the web for ${count} REAL upcoming events in ${city}, ${country} happening after ${today}.
@@ -297,7 +300,12 @@ Return only the raw JSON array, no markdown, no extra text.`;
     const image = og ? proxyImage(og) : '';
 
     return {
-      id: `${tourismFocus ? 'tour' : 'ws'}_${city}_p${page}_${i}_${Date.now()}`,
+      // Stored rows are keyed by WHAT the event is: a timestamp here saved the
+      // same festival again every time the town job came round.
+      id: tourismFocus
+        ? `tour_${createHash('sha1').update([city, title, date, venue].join('|').toLowerCase()).digest('hex').slice(0, 20)}`
+        : `ws_${city}_p${page}_${i}_${Date.now()}`,
+      title,
       user: makeUser(org, website || undefined),
       image,
       caption: `${desc}\n\n📅 ${eventDateStr}${time ? ` · ${time}` : ''}\n📍 ${venue}${address ? `, ${address}` : ''}\n🎟️ ${price}\n🔗 Tickets & info: ${url}`,

@@ -2,14 +2,19 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Search, X, MapPin, Loader2, CornerDownLeft } from 'lucide-react';
+import { Search, X, MapPin, Loader2, CornerDownLeft, LocateFixed } from 'lucide-react';
 import { LocationState } from '@/types';
 import { apiUrl } from '@/lib/apiBase';
+import type { PlaceKind } from '@/lib/placeKind';
 
 interface Props {
   currentCity: string;
   onSelectCity: (location: LocationState) => void;
   onClose: () => void;
+  /** Go back to following the device. Resolves false when that isn't possible. */
+  onUseMyLocation?: () => Promise<boolean>;
+  /** The app is already following the device. */
+  following?: boolean;
 }
 
 // Shape returned by our own /api/geocode proxy (see src/app/api/geocode/route.ts)
@@ -22,6 +27,7 @@ interface GeocodeCity {
   label: string;
   district?: string;
   localKm?: number;
+  kind?: PlaceKind;
 }
 
 const POPULAR_CITIES: { name: string; country: string; lat: number; lng: number; emoji: string }[] = [
@@ -39,7 +45,17 @@ const POPULAR_CITIES: { name: string; country: string; lat: number; lng: number;
   { name: 'Rome',         country: 'Italy',       lat: 41.9028, lng: 12.4964,  emoji: '🇮🇹' },
 ];
 
-export default function CityExplorer({ currentCity, onSelectCity, onClose }: Props) {
+export default function CityExplorer({ currentCity, onSelectCity, onClose, onUseMyLocation, following }: Props) {
+  const [locating, setLocating] = useState<'idle' | 'busy' | 'failed'>('idle');
+
+  async function handleUseMyLocation() {
+    if (locating === 'busy' || !onUseMyLocation) return;
+    if (following) { onClose(); return; }
+    setLocating('busy');
+    if (await onUseMyLocation()) onClose();
+    else setLocating('failed');
+  }
+
   const [query, setQuery]     = useState('');
   const [results, setResults] = useState<GeocodeCity[]>([]);
   const [searching, setSearching] = useState(false);
@@ -94,6 +110,7 @@ export default function CityExplorer({ currentCity, onSelectCity, onClose }: Pro
       enabled: true,
       district: r.district,
       localKm: r.localKm,
+      kind: r.kind,
     };
     onSelectCity(loc);
     onClose();
@@ -101,7 +118,7 @@ export default function CityExplorer({ currentCity, onSelectCity, onClose }: Pro
 
   function selectPopular(c: (typeof POPULAR_CITIES)[0]) {
     // Popular list is all big metros → wider local ring.
-    onSelectCity({ lat: c.lat, lng: c.lng, city: c.name, country: c.country, countryCode: '', enabled: true, localKm: 22 });
+    onSelectCity({ lat: c.lat, lng: c.lng, city: c.name, country: c.country, countryCode: '', enabled: true, localKm: 22, kind: 'metro' });
     onClose();
   }
 
@@ -118,7 +135,7 @@ export default function CityExplorer({ currentCity, onSelectCity, onClose }: Pro
             value={query}
             onChange={e => handleSearch(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Type any city or town…"
+            placeholder="Any city, town or village…"
             className="flex-1 bg-transparent text-sm text-white outline-none min-w-0"
             autoFocus
           />
@@ -133,10 +150,29 @@ export default function CityExplorer({ currentCity, onSelectCity, onClose }: Pro
                 </button>
               )}
         </div>
-        <button onClick={onClose}><X size={22} style={{ color: '#888899' }} /></button>
+        <button onClick={onClose} aria-label="Close"><X size={22} style={{ color: '#888899' }} /></button>
       </div>
 
       <div className="flex-1 overflow-y-auto px-4 pt-4">
+        {/* Follow the phone — the default, and the way back to it */}
+        {onUseMyLocation && <motion.button whileTap={{ scale: 0.98 }} onClick={() => void handleUseMyLocation()}
+          className="w-full mb-4 p-3.5 rounded-2xl flex items-center gap-3 text-left"
+          style={{ background: 'rgba(34,197,94,0.08)', border: '1px solid rgba(34,197,94,0.28)' }}>
+          {locating === 'busy'
+            ? <Loader2 size={18} className="animate-spin flex-shrink-0" style={{ color: '#4ade80' }} />
+            : <LocateFixed size={18} className="flex-shrink-0" style={{ color: '#4ade80' }} />}
+          <span className="min-w-0">
+            <span className="block text-sm font-semibold text-white">
+              {following ? 'Following your location' : 'Use my current location'}
+            </span>
+            <span className="block text-xs mt-0.5" style={{ color: locating === 'failed' ? '#fca5a5' : '#8a8a9e' }}>
+              {locating === 'failed'
+                ? 'We couldn\'t get your position. Allow location for Nova in your phone or browser settings, then try again.'
+                : 'Posts and events switch by themselves when you travel'}
+            </span>
+          </span>
+        </motion.button>}
+
         {/* Search results */}
         <AnimatePresence>
           {results.length > 0 && (
