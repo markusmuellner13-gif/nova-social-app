@@ -253,3 +253,25 @@ describe('strays pinned on another town\'s centre', () => {
     ], centres)).toEqual([]);
   });
 });
+
+describe('retryOnTimeout', async () => {
+  const { retryOnTimeout } = await import('./eventsDb');
+  const timeout = { data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } };
+  const ok = { data: [1], error: null };
+
+  it('tries once more when the database cut the query off', async () => {
+    const answers = [timeout, ok];
+    let calls = 0;
+    expect(await retryOnTimeout(async () => answers[calls++])).toBe(ok);
+    expect(calls).toBe(2);
+  });
+
+  it('gives up after the second try, and does not repeat other errors or successes', async () => {
+    const other = { data: null, error: { code: '42883', message: 'no such function' } };
+    for (const [answer, times] of [[timeout, 2], [other, 1], [ok, 1]] as const) {
+      let calls = 0;
+      expect(await retryOnTimeout(async () => { calls++; return answer; })).toBe(answer);
+      expect(calls).toBe(times);
+    }
+  });
+});
