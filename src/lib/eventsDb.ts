@@ -261,13 +261,30 @@ export async function upsertEvents(
   return written;
 }
 
+/**
+ * The geo query, tried a second time when the database cut it off. The first look
+ * at an area nobody opened lately reads it from disk, which can pass the 3-second
+ * limit for a big city; what it did read is in memory by then, so the second try
+ * takes milliseconds. Without it a visitor was told a full city was empty.
+ */
+export async function retryOnTimeout<T extends { error: { code?: string; message: string } | null }>(
+  run: () => PromiseLike<T>,
+): Promise<T> {
+  const first = await run();
+  return first.error && (first.error.code === '57014' || /statement timeout/i.test(first.error.message)) ? run() : first;
+}
+
+function readNear(args: Record<string, unknown>) {
+  return retryOnTimeout(() => readClient!.rpc('events_near', args).select('raw'));
+}
+
 // Read feed-ready posts near a location, for one category, soonest first.
 export async function queryEventsNear(opts: {
   lat: number; lng: number; radiusKm: number; category: string;
   afterIso?: string | null; limit: number; offset: number;
 }): Promise<ApiPost[]> {
   if (!readClient) return [];
-  const { data, error } = await readClient.rpc('events_near', {
+  const { data, error } = await readNear({
     in_lat: opts.lat,
     in_lng: opts.lng,
     in_radius_km: opts.radiusKm,
@@ -275,7 +292,7 @@ export async function queryEventsNear(opts: {
     in_after: opts.afterIso ?? null,
     in_limit: opts.limit,
     in_offset: opts.offset,
-  }).select('raw');
+  });
   if (error) { console.error('[eventsDb/query]', error.message); return []; }
   return readPosts(data);
 }
@@ -288,7 +305,7 @@ export async function queryEventsNearAny(opts: {
   afterIso?: string | null; limit: number; offset: number;
 }): Promise<ApiPost[]> {
   if (!readClient || opts.categories.length === 0) return [];
-  const { data, error } = await readClient.rpc('events_near', {
+  const { data, error } = await readNear({
     in_lat: opts.lat,
     in_lng: opts.lng,
     in_radius_km: opts.radiusKm,
@@ -296,7 +313,7 @@ export async function queryEventsNearAny(opts: {
     in_after: opts.afterIso ?? null,
     in_limit: opts.limit,
     in_offset: opts.offset,
-  }).select('raw');
+  });
   if (error) { console.error('[eventsDb/queryAny]', error.message); return []; }
   return readPosts(data);
 }
@@ -310,7 +327,7 @@ export async function queryTopEventsNear(opts: {
   lat: number; lng: number; radiusKm: number; limit: number;
 }): Promise<ApiPost[]> {
   if (!readClient) return [];
-  const { data, error } = await readClient.rpc('events_near', {
+  const { data, error } = await readNear({
     in_lat: opts.lat,
     in_lng: opts.lng,
     in_radius_km: opts.radiusKm,
@@ -318,7 +335,7 @@ export async function queryTopEventsNear(opts: {
     in_after: new Date().toISOString(),
     in_limit: opts.limit,
     in_offset: 0,
-  }).select('raw');
+  });
   if (error) { console.error('[eventsDb/topNear]', error.message); return []; }
   return readPosts(data);
 }
