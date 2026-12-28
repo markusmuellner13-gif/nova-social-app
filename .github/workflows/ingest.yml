@@ -49,8 +49,8 @@ concurrency:
 jobs:
   ingest:
     runs-on: ubuntu-latest
-    # Worst case: 8 fast-tier calls + 10 main calls + 1 towns call, each up to
-    # ~90s (curl -m 90) = ~19 min. 15 min was too tight and got the job killed
+    # Worst case: 8 fast-tier calls + 10 main calls, each up to
+    # ~90s (curl -m 90) = ~18 min. 15 min was too tight and got the job killed
     # by GitHub's own timeout mid-run (conclusion: cancelled) whenever slices
     # ran slow — that's what triggered the failure email. Give it real headroom
     # while still finishing before the next run fires 30 min later.
@@ -164,22 +164,4 @@ jobs:
           if [ "$ok_slices" -eq 0 ]; then
             echo "::error::no catalogue slice succeeded — nothing was swept this run."
             exit 1
-          fi
-
-      - name: Refresh small-town events (best-effort, never fails the run)
-        env:
-          BASE_URL: ${{ vars.NOVA_BASE_URL || 'https://nova-phi-liart.vercel.app' }}
-          CRON_SECRET: ${{ secrets.CRON_SECRET }}
-        continue-on-error: true
-        run: |
-          # Best-effort by design (it depends on Anthropic credit), but the status
-          # is still printed — a silent 401 here is what hid the outage of
-          # 2026-08-06, and this step calls the same secret as the two above.
-          code=$(curl -s -m 90 -H "Authorization: Bearer $CRON_SECRET" \
-            -o body.json -w '%{http_code}' "$BASE_URL/api/cron/ingest-towns?offset=0" || true)
-          echo "ingest-towns: HTTP $code"
-          head -c 400 body.json 2>/dev/null || true
-          echo ""
-          if [ "$code" != "200" ]; then
-            echo "::warning::ingest-towns returned HTTP $code (step is best-effort, run not failed)."
           fi

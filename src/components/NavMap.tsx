@@ -11,6 +11,7 @@ import { CATEGORY_COLOR, CATEGORY_EMOJI } from '@/lib/categoryStyle';
 import { pinToPost } from '@/lib/mapPins';
 import { fetchFullPost, mapPins } from '@/lib/pinLoader';
 import { postImageUrl } from '@/lib/imageUrl';
+import { photoOf } from '@/lib/postPhoto';
 import { getPosition, watchPosition, geolocationAvailable, type GeoWatch } from '@/lib/geolocate';
 
 // ── Navigation themes ─────────────────────────────────────────────────────────
@@ -772,8 +773,8 @@ export default function NavMap({ posts, userLocation, initialTarget, onClose }: 
         <div className="absolute bottom-0 left-0 right-0 p-3">
           <div className="rounded-2xl p-4" style={{ background: 'rgba(13,18,28,0.97)', border: '1px solid #2a2a38' }}>
             <div className="flex items-start gap-3 mb-3">
-              {target.image
-                ? <img key={target.image} src={postImageUrl(target.image, 256)} alt="" className="w-12 h-12 rounded-xl object-cover flex-shrink-0" onError={e => { e.currentTarget.style.visibility = 'hidden'; }} />
+              {photoOf(target)
+                ? <img key={photoOf(target)} src={postImageUrl(photoOf(target), 256)} alt="" className="w-12 h-12 rounded-xl object-cover flex-shrink-0" onError={e => { e.currentTarget.style.visibility = 'hidden'; }} />
                 : <span className="w-12 h-12 rounded-xl flex-shrink-0 flex items-center justify-center text-xl" style={{ background: '#1a1a24' }}>{CATEGORY_EMOJI[target.category] ?? '📍'}</span>}
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-bold text-white truncate">{target.caption.split('\n')[0]}</p>

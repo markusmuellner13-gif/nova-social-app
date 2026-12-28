@@ -433,10 +433,7 @@ export async function GET(request: NextRequest) {
             geoAttempted += geo.attempted;
           }
 
-          const rows = curated.map(p => postToRow(p, sourceOf(p.id), country,
-            // Slopes and lifts don't come and go within days like an undated listing
-            // might; keep them until the sweep comes round again.
-            category === 'snow' ? 14 : undefined));
+          const rows = curated.map(p => postToRow(p, sourceOf(p.id), country));
           // The write gets an explicit slice of the remaining time. Without one it
           // had no timeout at all, and a write stuck behind a lock held the
           // function until the platform killed it — losing the slice AND its

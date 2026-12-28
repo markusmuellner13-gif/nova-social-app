@@ -1,6 +1,6 @@
 ---
 name: nova-sicherheit
-description: Nova-spezifische Sicherheitsregeln und bewusste Ausnahmen. Verwenden zusammen mit app-sicherheit bei jeder Arbeit an Nova, die Login, Datenbank, API-Routen, Rate Limits, Kosten (Google Places, Anthropic, Vercel) oder Nutzerdaten berührt.
+description: Nova-spezifische Sicherheitsregeln und bewusste Ausnahmen. Verwenden zusammen mit app-sicherheit bei jeder Arbeit an Nova, die Login, Datenbank, API-Routen, Rate Limits, Kosten (Google Places, Vercel) oder Nutzerdaten berührt.
 ---
 
 # Nova-Sicherheit
@@ -61,10 +61,9 @@ Der Nutzer ist Einsteiger. Erkläre jede Sicherheitsänderung in einem einfachen
   Download kostet; Suche und Details laufen über die kostenlosen IDs-only-SKUs.
   Nie `places.photos` in eine Text-Search-Feldmaske schreiben – das ist der
   teure Pro-SKU.
-- **Anthropic:** `AI_DAILY_BUDGET_USD` = 0,50 $/Tag, gemessen an der echten
-  `usage` jeder Antwort. Jeder neue Claude-Aufruf läuft über `callClaude` in
-  `src/lib/sources/claudeAI.ts` (oder prüft `aiSpendExceeded`/`recordAiSpend`
-  selbst), sonst umgeht er das Budget.
+- **Keine fremde KI:** Nova nutzt keine bezahlte KI-Schnittstelle. Der eigene
+  Scout (`src/lib/scout/`, docs/NOVA_SCOUT.md) kostet nur Vercel-Laufzeit.
+  `ROW_LIMIT` in `src/lib/eventsDb.ts` hält die Datenbank unter 500 MB.
 - **Externe Gratis-Dienste** (Nominatim, Overpass) haben eigene Nutzungsregeln.
   Server-Aufrufe brauchen eine app-weite Obergrenze, sonst droht eine Sperre für
   alle Nutzer (Beispiel: `/api/geocode`, 50/min).

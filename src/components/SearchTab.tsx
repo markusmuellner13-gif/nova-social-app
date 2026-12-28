@@ -12,6 +12,7 @@ import { useLanguage } from '@/context/LanguageContext';
 import { useApp } from '@/context/AppContext';
 import { apiUrl } from '@/lib/apiBase';
 import { postImageUrl } from '@/lib/imageUrl';
+import { photoOf } from '@/lib/postPhoto';
 import { coverBackground } from '@/components/PostImage';
 import { coarse, restampDistances } from '@/lib/liveLocation';
 
@@ -478,8 +479,8 @@ function PostGrid({ posts, onPostOpen, query, onSuggestion }: { posts: Post[]; o
         >
           {/* No photo (or a dead one) shows the tile's own gradient rather than
               a filler photograph of somewhere else. */}
-          {post.image && (
-            <img src={postImageUrl(post.image, 480)} alt="" className="w-full h-full object-cover" loading="lazy"
+          {photoOf(post) && (
+            <img src={postImageUrl(photoOf(post), 480)} alt="" className="w-full h-full object-cover" loading="lazy"
               onError={(e) => { e.currentTarget.style.display = 'none'; }} />
           )}
           {post.isEvent && (

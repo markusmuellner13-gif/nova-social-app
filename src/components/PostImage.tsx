@@ -5,6 +5,8 @@ import { postImageUrl, postImageSrcSet } from '@/lib/imageUrl';
 
 interface Props {
   src: string;
+  /** Shown when there is no photo, or it turns out to be gone. */
+  fallback?: string;
   alt: string;
   /** First image of the post — loaded eagerly and given layout priority. */
   priority?: boolean;
@@ -128,19 +130,25 @@ function NoPhotoCover({ label }: { label: string }) {
 }
 
 export default function PostImage({
-  src, alt, priority = false, onLoaded, onAspect, onDoubleClick, className = '', style,
+  src, fallback = '', alt, priority = false, onLoaded, onAspect, onDoubleClick, className = '', style,
 }: Props) {
   const [fit, setFit] = useState<'cover' | 'contain'>('cover');
-  // 0 = proxied, 1 = raw source, 2 = the source is gone → designed cover
-  const [stage, setStage] = useState(0);
-  const hasPhoto = Boolean(src) && stage < 2;
+  // What to try, in order: the photo through our resizer, the photo from its own
+  // host, the stand-in (the real place from the air). Past the end: the cover.
+  const tries: { src: string; raw: boolean }[] = [];
+  if (src) tries.push({ src, raw: false });
+  if (/^https?:/i.test(src)) tries.push({ src, raw: true });
+  if (fallback) tries.push({ src: fallback, raw: false });
+  const [failed, setFailed] = useState(0);
+  const current = tries[failed];
+  const hasPhoto = Boolean(current);
 
   // Has the photo actually painted? Until it has, the designed cover fills the
   // frame, so a slow image never leaves a black rectangle on screen. Stored as
   // "which attempt painted" rather than a boolean reset in an effect: a new src
   // or a fallback retry changes the key, so `painted` goes false during render
   // with no cascading re-render.
-  const attempt = `${src}#${stage}`;
+  const attempt = `${current?.src}#${failed}`;
   const [paintedAttempt, setPaintedAttempt] = useState<string | null>(null);
   const painted = paintedAttempt === attempt;
 
@@ -166,25 +174,9 @@ export default function PostImage({
     onLoaded?.();
   }, [onLoaded, onAspect, attempt]);
 
-  const handleError = useCallback((e: React.SyntheticEvent<HTMLImageElement>) => {
-    const img = e.currentTarget;
-    img.srcset = '';
-    // 1. Proxy failed (dead host, unsupported codec) → try the raw source, which
-    //    still works for any host that allows hotlinking.
-    if (stage === 0 && /^https?:\/\//i.test(src) && img.src !== src) {
-      setStage(1);
-      img.src = src;
-      return;
-    }
-    // 2. Source is gone too → the designed cover. Substituting some other
-    //    photograph here is what put unrelated pictures on posts in the first
-    //    place, so a dead image now falls back to an honest one.
-    if (stage <= 1) {
-      setStage(2);
-      return;
-    }
-    onLoaded?.();
-  }, [stage, src, onLoaded]);
+  // A dead image falls back to an honest one. Substituting some other photograph
+  // here is what put unrelated pictures on posts in the first place.
+  const handleError = useCallback(() => setFailed(n => n + 1), []);
 
   const common = {
     alt,
@@ -196,7 +188,7 @@ export default function PostImage({
     ...(priority ? { fetchPriority: 'high' as const } : {}),
   };
 
-  if (!hasPhoto) {
+  if (!current) {
     return (
       <div
         className={`relative w-full h-full overflow-hidden ${className}`}
@@ -224,7 +216,7 @@ export default function PostImage({
       {/* Blurred fill behind a letterboxed photo — reads as designed, not empty. */}
       {painted && fit === 'contain' && (
         <img
-          src={postImageUrl(src, 480)}
+          src={current.raw ? current.src : postImageUrl(current.src, 480)}
           alt=""
           aria-hidden
           className="absolute inset-0 w-full h-full object-cover pointer-events-none"
@@ -233,8 +225,9 @@ export default function PostImage({
       )}
       <img
         {...common}
-        src={postImageUrl(src, 1080)}
-        srcSet={postImageSrcSet(src)}
+        key={attempt}
+        src={current.raw ? current.src : postImageUrl(current.src, 1080)}
+        srcSet={current.raw ? undefined : postImageSrcSet(current.src) || undefined}
         sizes={SIZES}
         className="relative w-full h-full"
         // Fade in over the cover instead of popping, so a slow photo arriving

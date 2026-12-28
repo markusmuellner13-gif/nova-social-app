@@ -14,16 +14,24 @@
       "schedule": "30 */6 * * *"
     },
     {
-      "path": "/api/cron/ingest-towns",
-      "schedule": "0 3 * * *"
-    },
-    {
       "path": "/api/cron/push",
       "schedule": "0 16 * * *"
     },
     {
       "path": "/api/cron/reminders",
       "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/cron/scout",
+      "schedule": "7,37 * * * *"
+    },
+    {
+      "path": "/api/cron/atlas",
+      "schedule": "50 * * * *"
+    },
+    {
+      "path": "/api/cron/photos",
+      "schedule": "20 * * * *"
     }
   ]
 }

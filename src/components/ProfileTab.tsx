@@ -23,6 +23,7 @@ import {
 } from '@/lib/supabase';
 import { apiUrl } from '@/lib/apiBase';
 import { postImageUrl } from '@/lib/imageUrl';
+import { photoOf } from '@/lib/postPhoto';
 import { coverBackground } from '@/components/PostImage';
 import { openHostedPage, canShowBusinessPortal } from '@/lib/openExternal';
 import { postTitle } from '@/lib/postTitle';
@@ -872,8 +873,8 @@ export default function ProfileTab({ onOpenAuth }: Props) {
                 onClick={() => openViewer(likedPosts, post.id, t.profile.liked)}
                 aria-label={postTitle(post, 'Post', 80)}
                 className="relative overflow-hidden block w-full p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nova-violet" style={{ aspectRatio: '1', background: coverBackground(post.id) }}>
-                {post.image && <img src={postImageUrl(post.image, 480)} alt="" loading="lazy" className="w-full h-full object-cover object-center" onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
-                {!post.image && <TileTitle post={post} />}
+                {photoOf(post) && <img src={postImageUrl(photoOf(post), 480)} alt="" loading="lazy" className="w-full h-full object-cover object-center" onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
+                {!photoOf(post) && <TileTitle post={post} />}
                 <div className="absolute top-1 right-1">
                   <div className="w-5 h-5 rounded-full flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.55)' }}>
                     <Star size={10} fill="#f59e0b" style={{ color: '#f59e0b' }} />
@@ -900,8 +901,8 @@ export default function ProfileTab({ onOpenAuth }: Props) {
                 onClick={() => openViewer(savedPosts, post.id, t.profile.saved)}
                 aria-label={postTitle(post, 'Post', 80)}
                 className="relative overflow-hidden block w-full p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nova-violet" style={{ aspectRatio: '1', background: coverBackground(post.id) }}>
-                {post.image && <img src={postImageUrl(post.image, 480)} alt="" loading="lazy" className="w-full h-full object-cover object-center" onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
-                {!post.image && <TileTitle post={post} />}
+                {photoOf(post) && <img src={postImageUrl(photoOf(post), 480)} alt="" loading="lazy" className="w-full h-full object-cover object-center" onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
+                {!photoOf(post) && <TileTitle post={post} />}
                 {post.isEvent && (
                   <div className="absolute bottom-0 left-0 right-0 py-0.5 text-center font-bold"
                     style={{ background: 'rgba(244,63,94,0.85)', color: 'white', fontSize: 9 }}>
@@ -945,7 +946,7 @@ export default function ProfileTab({ onOpenAuth }: Props) {
                       <button type="button" onClick={() => openViewer(goingPostsResolved, event.id, t.profile.going)}
                         className="flex gap-3 flex-1 min-w-0 text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nova-violet">
                       <div className="w-16 h-16 rounded-xl overflow-hidden flex-shrink-0" style={{ background: coverBackground(event.id) }}>
-                        {event.image && <img src={postImageUrl(event.image, 480)} alt="" loading="lazy" className="w-full h-full object-cover object-center" onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
+                        {photoOf(event) && <img src={postImageUrl(photoOf(event), 480)} alt="" loading="lazy" className="w-full h-full object-cover object-center" onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-bold text-white truncate">{postTitle(event, 'Event', 60)}</p>
@@ -997,7 +998,7 @@ export default function ProfileTab({ onOpenAuth }: Props) {
                       className="flex gap-3 p-4 rounded-2xl text-left w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nova-violet"
                       style={{ background: '#13131a', border: '1px solid #2a2a38' }}>
                       <div className="w-16 h-16 rounded-xl overflow-hidden flex-shrink-0" style={{ background: coverBackground(event.id) }}>
-                        {event.image && <img src={postImageUrl(event.image, 480)} alt="" loading="lazy" className="w-full h-full object-cover object-center" onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
+                        {photoOf(event) && <img src={postImageUrl(photoOf(event), 480)} alt="" loading="lazy" className="w-full h-full object-cover object-center" onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-bold text-white truncate">{postTitle(event, 'Event', 60)}</p>

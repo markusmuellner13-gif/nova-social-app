@@ -6,6 +6,7 @@
 // It's the "check the data is right" layer: deterministic, fast, no credits.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { isAdultOnly } from '@/lib/adultOnly';
 import type { ApiPost } from '@/lib/sources/shared';
 import { haversineKm, todayStr } from '@/lib/sources/shared';
 
@@ -51,6 +52,8 @@ export function validateEventPost(p: ApiPost, opts: ValidationOptions = {}): Val
   if (!HAS_LETTERS_RE.test(title)) return { ok: false, reason: 'title-no-letters' };
   if (JUNK_TITLE_RE.test(title)) return { ok: false, reason: 'junk-title' };
   if (SPAM_RE.test(p.caption || '')) return { ok: false, reason: 'spam' };
+
+  if (isAdultOnly(title, p.organizer)) return { ok: false, reason: 'adult-only' };
 
   // Corrupt encoding (mojibake / replacement chars) → drop.
   if ((p.caption || '').includes('�')) return { ok: false, reason: 'corrupt-encoding' };

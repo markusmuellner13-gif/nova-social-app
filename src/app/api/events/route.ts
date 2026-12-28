@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { todayStr } from '@/lib/sources/shared';
 import { finalizePhotos } from '@/lib/sources/venuePhoto';
 import { resolveRequestGeo } from '@/lib/sources/geocode';
 import { fetchTicketmaster, tmEventToPost, TM_CATEGORY_MAP } from '@/lib/sources/ticketmaster';
@@ -7,12 +6,8 @@ import { fetchEventbriteEvents } from '@/lib/sources/eventbrite';
 import { fetchOverpassPlaces, overpassToPost } from '@/lib/sources/osm';
 import { fetchWikipediaNearby, fetchWikipediaSummary, wikiToPost } from '@/lib/sources/wikipedia';
 import { logSourceError } from '@/lib/sourceBreaker';
-import {
-  enrichEventDescriptions, enrichPlaceDescriptions, enrichSightseeingDescriptions,
-  searchRealEventsWithClaude,
-} from '@/lib/sources/claudeAI';
 
-export const maxDuration = 60; // Vercel Pro: allow up to 60s for web-search API calls
+export const maxDuration = 60;
 
 // Cache headers — events/community: short edge cache; places: 1h client / 24h CDN
 const NO_CACHE    = { 'Cache-Control': 'no-store, max-age=0' };
@@ -50,26 +45,11 @@ export async function GET(request: NextRequest) {
   );
 
   const tmKey       = process.env.TICKETMASTER_API_KEY;
-  const claudeKey   = process.env.ANTHROPIC_API_KEY;
-  const today       = todayStr();
 
   // ── TOURISM: events promoted on the city's official tourism websites ──────
   // (festivals, markets, seasonal celebrations missing from ticket platforms)
   if (source === 'tourism') {
-    if (claudeKey) {
-      try {
-        const posts = await searchRealEventsWithClaude(
-          city, country, today, count, page, 'events', claudeKey,
-          lat, lng, /* tourismFocus */ true
-        );
-        if (posts.length > 0) {
-          return NextResponse.json({ posts: await finalizePhotos(posts), city, country, source: 'tourism', hasMore: page < 4 }, { headers: NO_CACHE });
-        }
-      } catch (err) {
-        logSourceError('[events/tourism]', err);
-      }
-    }
-    // Free fallback — structured event data scraped from Eventbrite city pages
+    // Structured event data scraped from Eventbrite city pages
     try {
       const posts = await fetchEventbriteEvents(city, country, lat, lng, count, 'events', page);
       if (posts.length > 0) {
@@ -100,10 +80,7 @@ export async function GET(request: NextRequest) {
         address: [el.tags?.['addr:street'], el.tags?.['addr:housenumber']].filter(Boolean).join(' '),
       }));
 
-      const descriptions = claudeKey
-        ? await enrichPlaceDescriptions(placeData, city, category, claudeKey)
-            .catch(() => placeData.map(p => `${p.name} is a popular ${p.type} in ${city}.`))
-        : placeData.map(p => `${p.name} is a popular ${p.type} in ${city}.`);
+      const descriptions = placeData.map(p => `${p.name} is a popular ${p.type} in ${city}.`);
 
       const posts = await Promise.all(
         pageEls.map((el, i) => overpassToPost(el, city, category, descriptions[i] ?? '', /* tryRealPhoto */ true))
@@ -113,22 +90,12 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ posts: await finalizePhotos(posts), city, country, source: 'osm', hasMore }, { headers: PLACE_CACHE });
     } catch (err) {
       logSourceError('[events/overpass]', err);
-      // Fall through to Claude web search as fallback
+      // Fall through to the event sources below
     }
   }
 
-  // ── COMMUNITY: Claude web search for real local gatherings/meetups ─────────
+  // ── COMMUNITY: real local gatherings and meetups ─────────────────
   if (category === 'community') {
-    if (claudeKey) {
-      try {
-        const posts = await searchRealEventsWithClaude(city, country, today, count, page, 'community', claudeKey, lat, lng);
-        if (posts.length > 0) {
-          return NextResponse.json({ posts: await finalizePhotos(posts), city, country, source: 'web_search', hasMore: page < 8 }, { headers: NO_CACHE });
-        }
-      } catch (err) {
-        logSourceError('[events/community]', err);
-      }
-    }
     try {
       const ebPosts = await fetchEventbriteEvents(city, country, lat, lng, count, 'community', page);
       if (ebPosts.length > 0) {
@@ -160,10 +127,7 @@ export async function GET(request: NextRequest) {
         extract: summaries[i]?.extract ?? `${p.title} is a landmark near ${city}.`,
       }));
 
-      const descriptions = claudeKey
-        ? await enrichSightseeingDescriptions(poiData, city, claudeKey)
-            .catch(() => poiData.map(p => p.extract.slice(0, 300)))
-        : poiData.map(p => p.extract.slice(0, 300));
+      const descriptions = poiData.map(p => p.extract.slice(0, 300));
 
       const posts = await Promise.all(pagePOIs.map((poi, i) =>
         wikiToPost(poi, summaries[i], descriptions[i] ?? poiData[i].extract.slice(0, 300), city)
@@ -173,17 +137,12 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ posts: await finalizePhotos(posts), city, country, source: 'wikipedia', hasMore }, { headers: WIKI_CACHE });
     } catch (err) {
       logSourceError('[events/sightseeing/wikipedia]', err);
-      // Fall through to Claude for sightseeing
+      // Fall through to Eventbrite below
     }
   }
 
-  // ── EVENTS / SPORTS / MUSIC: Ticketmaster + Claude running in parallel ──────
+  // ── EVENTS / SPORTS / MUSIC: Ticketmaster ───────────────────────────
   if (category !== 'sightseeing') {
-    // Fire Claude immediately (don't wait for TM to finish first)
-    const claudePromise = claudeKey
-      ? searchRealEventsWithClaude(city, country, today, count, page, category, claudeKey, lat, lng).catch(() => null)
-      : Promise.resolve(null);
-
     if (tmKey && TM_CATEGORY_MAP[category]) {
       try {
         // Smart radius: expand server-side when the local area is sparse
@@ -198,21 +157,7 @@ export async function GET(request: NextRequest) {
         }
 
         if (tmEvents.length > 0) {
-          const enrichInput = tmEvents.map(ev => ({
-            name: ev.name,
-            venue: ev._embedded?.venues?.[0]?.name ?? city,
-            date: ev.dates?.start?.localDate ?? today,
-            time: ev.dates?.start?.localTime?.slice(0, 5) ?? '',
-            genre: ev.classifications?.[0]?.genre?.name ?? ev.classifications?.[0]?.segment?.name ?? 'Event',
-            price: ev.priceRanges?.[0]
-              ? `${ev.priceRanges[0].currency} ${ev.priceRanges[0].min.toFixed(0)}–${ev.priceRanges[0].max.toFixed(0)}`
-              : 'See website',
-          }));
-
-          const descriptions = claudeKey
-            ? await enrichEventDescriptions(enrichInput, city, claudeKey)
-                .catch(() => tmEvents.map(ev => `${ev.name} at ${ev._embedded?.venues?.[0]?.name ?? city}.`))
-            : tmEvents.map(ev => `${ev.name} at ${ev._embedded?.venues?.[0]?.name ?? city}.`);
+          const descriptions = tmEvents.map(ev => `${ev.name} at ${ev._embedded?.venues?.[0]?.name ?? city}.`);
 
           const posts = tmEvents.map((ev, i) => tmEventToPost(ev, descriptions[i] ?? '', city));
           return NextResponse.json({ posts: await finalizePhotos(posts), city, country, source: 'ticketmaster', hasMore: page < totalPages - 1, totalPages }, { headers: EVENT_CACHE });
@@ -222,11 +167,6 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // No TM results — use the Claude generation that was already running
-    const claudePosts = await claudePromise;
-    if (claudePosts && claudePosts.length > 0) {
-      return NextResponse.json({ posts: await finalizePhotos(claudePosts), city, country, source: 'claude', hasMore: page < 10 }, { headers: NO_CACHE });
-    }
 
     // FOOD free fallback — real local restaurants/cafés/bars from OpenStreetMap
     // (no API key, no AI credits) instead of generic event filler
@@ -241,10 +181,7 @@ export async function GET(request: NextRequest) {
             type: el.tags?.amenity ?? 'restaurant',
             address: [el.tags?.['addr:street'], el.tags?.['addr:housenumber']].filter(Boolean).join(' '),
           }));
-          const descriptions = claudeKey
-            ? await enrichPlaceDescriptions(placeData, city, 'food', claudeKey)
-                .catch(() => placeData.map(p => `${p.name} is a popular ${p.type} in ${city}.`))
-            : placeData.map(p => `${p.name} is a popular ${p.type} in ${city}.`);
+          const descriptions = placeData.map(p => `${p.name} is a popular ${p.type} in ${city}.`);
 
           const posts = await Promise.all(
             pageEls.map((el, i) => overpassToPost(el, city, 'food', descriptions[i] ?? '', /* tryRealPhoto */ true))
@@ -256,18 +193,6 @@ export async function GET(request: NextRequest) {
       } catch (err) {
         logSourceError('[events/food/osm]', err);
       }
-    }
-  }
-
-  // ── SIGHTSEEING Claude fallback (if Wikipedia failed above) ───────────────
-  if (category === 'sightseeing' && claudeKey) {
-    try {
-      const posts = await searchRealEventsWithClaude(city, country, today, count, page, category, claudeKey, lat, lng);
-      if (posts.length > 0) {
-        return NextResponse.json({ posts: await finalizePhotos(posts), city, country, source: 'claude', hasMore: page < 10 }, { headers: NO_CACHE });
-      }
-    } catch (err) {
-      logSourceError('[events/sightseeing/claude]', err);
     }
   }
 

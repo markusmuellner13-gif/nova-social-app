@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { dbReadEnabled, readAllEventPins, readPinsInBox, readPostById } from '@/lib/eventsDb';
+import { countRows, dbReadEnabled, readAllEventPins, readPinsInBox, readPostById } from '@/lib/eventsDb';
 import { cacheGet, cacheSet } from '@/lib/serverCache';
 import { isOver, isPinTile, rowToTuple, thinPins, tileBox, type PinTuple } from '@/lib/mapPins';
 
@@ -18,7 +18,9 @@ export const maxDuration = 30;
 // The anon role has a 3s statement timeout, and while an ingest run is writing a
 // query can hit it. That used to hand every visitor in that window an EMPTY globe
 // for their whole session. Now: one retry, then the last good set from Redis.
-const LAST_GOOD_KEY = 'nova:map:lastgood:v2';
+const LAST_GOOD_KEY = 'nova:map:lastgood:v3';
+/** Past this many events, fewer pins stand for each area so the globe stays light. */
+const BUSY_WORLD = 25_000;
 const LAST_GOOD_TTL_S = 24 * 60 * 60;
 const RETRY_DELAY_MS = 400;
 const TILE_PIN_LIMIT = 2000;
@@ -78,17 +80,18 @@ async function oneTile(z: number, x: number, y: number) {
 async function world() {
   if (!dbReadEnabled) return NextResponse.json({ pins: [], count: 0 }, { headers: NO_STORE });
   try {
+    const placesCount = countRows(true);
     const rows = (await withRetry(readAllEventPins)).filter(r => !isOver(r.event_date_raw));
     if (rows.length > 0) {
-      const pins = thinPins(rows);
-      const body = { pins, count: pins.reduce((n, p) => n + p[6], 0) };
+      const pins = rows.length > BUSY_WORLD ? thinPins(rows, 0.4, 6) : thinPins(rows);
+      const body = { pins, count: pins.reduce((n, p) => n + p[6], 0), places: (await placesCount) ?? 0 };
       // Awaited: a serverless function can be frozen right after it responds,
       // and a fire-and-forget write would then never land.
       await cacheSet(LAST_GOOD_KEY, body, LAST_GOOD_TTL_S);
       return NextResponse.json(body, { headers: cached(900, 3600) });
     }
   } catch (err) { logged(err); }
-  const lastGood = await cacheGet<{ pins: PinTuple[]; count: number }>(LAST_GOOD_KEY).catch(() => null);
+  const lastGood = await cacheGet<{ pins: PinTuple[]; count: number; places?: number }>(LAST_GOOD_KEY).catch(() => null);
   if (lastGood?.pins?.length) {
     // Cached only briefly, so the live set returns as soon as the database does.
     return NextResponse.json({ ...lastGood, stale: true }, { headers: cached(60, 300) });

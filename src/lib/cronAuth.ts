@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 // If CRON_SECRET were ever unset — a fat-fingered edit, a fresh environment,
 // someone tidying up variables — /api/cron/ingest, /warm, /ingest-towns and
 // /push would all become publicly callable. `/push` sends push notifications to
-// real users, `/ingest` and `/ingest-towns` burn Overpass / Places / Anthropic
+// real users, `/ingest`, `/scout` and `/atlas` burn Overpass / Places / function
 // quota, and NONE of them are rate limited: middleware deliberately excludes
 // /api/cron/* because crons arrive from rotating provider IPs.
 //

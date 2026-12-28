@@ -1,0 +1,82 @@
+# Nova Scout — the app's own AI
+
+Nova finds events and things to do by itself. Nothing in the app calls Claude,
+GPT or any other company's AI. What it uses instead is small, trained by its own
+work, and runs inside the normal server functions.
+
+It is **not** a language model: it can't chat or write text. It reads websites,
+decides what on them is an event, files it, and gets better at that.
+
+## The three jobs
+
+| Job | Schedule | What it does |
+| --- | --- | --- |
+| `/api/cron/scout` | every 30 min | visits town and village websites, reads their events |
+| `/api/cron/atlas` | hourly | fills in and refreshes places: museums, castles, ski areas, beaches… |
+| `/api/cron/photos` | hourly | looks for real photos of places that have none |
+
+All three need `CRON_SECRET`. The workflow **Grow the catalogue (manual)** runs
+extra shifts back to back.
+
+## The scout (`src/lib/scout/`)
+
+`data/towns.json.gz` lists about 78,000 municipalities in 75 countries with their
+official website. Each run takes two of 64 groups and:
+
+1. **chooses** (`run.ts: priority`) — sites that had events come first, then towns
+   near where people use the app, then countries whose sites repay a visit, with
+   a share of chance so it keeps discovering;
+2. **visits** (`visit.ts`) — honours `robots.txt`, opens at most five pages, and
+   follows the links its model rates most likely to lead to a calendar;
+3. **reads** (`readEvents.ts`, `dates.ts`) — schema.org data, iCal files, or plain
+   lists of dates and titles in many languages;
+4. **sorts out** (`topic.ts`) — bin collections, elections and office hours are not
+   events;
+5. **stores** what passes the same checks as every other source;
+6. **remembers** (`memory.ts`, in Redis) — where the calendar was and when to
+   return: 3 days after a good visit, up to 90 days after bad ones.
+
+### What it learns
+
+Three online logistic-regression models over hashed words (`model.ts`):
+
+- **link** — which links lead to events. Lesson: did the page behind it have any?
+- **sense** — which titles are no event. Lesson: what the filters threw out, and
+  titles from ticket platforms as good examples.
+- **topic** — concert, match, market…? Lesson: ticket platforms label theirs.
+
+Plus the hit rate per country. `GET /api/cron/brain` (with the cron secret)
+reports how much of everything it has seen.
+
+## The atlas (`src/lib/atlas/`)
+
+`data/atlas.json.gz` holds 170,000 Wikidata ids of places with their own photo,
+ordered so that every area gets its best places before any area gets its tenth.
+Facts and photo are fetched fresh and refreshed every 60 days.
+
+## Pictures
+
+Never generated and never stock:
+
+1. the post's own photo;
+2. for scout events without one: a photo of the town, and the card says so (`imageOf`);
+3. for exact locations: official aerial photography (`src/lib/aerial/`, `/api/aerial`),
+   labelled "Aerial view" with the agency's credit;
+4. the designed cover, which is plainly not a photo.
+
+## Size
+
+The free database plan holds 500 MB. `ROW_LIMIT` in `src/lib/eventsDb.ts` stops the
+jobs from adding rows beyond that; places leave room for events. On a bigger plan,
+raise `ROW_LIMIT`.
+
+## Rebuilding the lists
+
+`node scripts/build-seeds.mjs <folder>` reads query results saved from
+<https://query.wikidata.org>:
+
+- `L_<kind>.json` — `[qid, sitelinks, lat, lng, image file]` for every item of that
+  kind (`?i wdt:P31/wdt:P279* wd:<class>`) with coordinates and an image;
+- `T_<country qid>.json` — `[name, lat, lng, website, people]` for every
+  municipality with an official website (`wdt:P856`), one query per type of
+  municipality for large countries.

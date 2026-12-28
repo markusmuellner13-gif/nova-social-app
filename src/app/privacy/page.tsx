@@ -53,7 +53,6 @@ export default function PrivacyPage() {
           <li><strong style={STRONG}>Vercel</strong> — hosting &amp; anonymous analytics (EU/US)</li>
           <li><strong style={STRONG}>Supabase</strong> — authentication &amp; database (EU region, eu-north-1)</li>
           <li><strong style={STRONG}>Upstash</strong> — caching / rate limiting</li>
-          <li><strong style={STRONG}>Anthropic</strong> — AI enrichment of event descriptions (no personal identifiers sent)</li>
           <li><strong style={STRONG}>Stripe</strong> — payment processing for business customers only</li>
           <li><strong style={STRONG}>Ticketmaster, SeatGeek, OpenStreetMap/Nominatim, Wikipedia, Unsplash, Pexels, Google Places</strong> — content &amp; imagery; only coordinates / search terms are sent, never your identity</li>
         </ul>

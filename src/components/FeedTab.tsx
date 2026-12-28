@@ -1103,7 +1103,7 @@ export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOp
                       className={i < 5 ? 'feed-enter' : undefined}
                       style={i < 5 ? { animationDelay: `${i * 40}ms` } : undefined}
                     >
-                      <PostComponent post={post} showHint={i === 0} />
+                      <PostComponent post={post} showHint={i === 0} eager={i < 3} />
                     </div>
                   </div>
                 );

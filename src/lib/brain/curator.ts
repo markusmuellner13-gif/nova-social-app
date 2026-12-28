@@ -39,7 +39,7 @@ export interface CurationReport {
 function titleKey(post: ApiPost): string {
   // ß and friends aren't decomposed by NFD, so map them explicitly — otherwise
   // "Größenwahn" and "Grossenwahn" key differently and the duplicate survives.
-  return (post.caption?.split('\n')[0] ?? '')
+  return (post.title || post.caption?.split('\n')[0] || '')
     .toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
     .replace(/ß/g, 'ss').replace(/ø/g, 'o').replace(/æ/g, 'ae').replace(/ð/g, 'd').replace(/þ/g, 'th')
     .replace(/[^a-z0-9]/g, '').slice(0, 44);

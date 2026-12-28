@@ -44,7 +44,7 @@ export default function CookiePage() {
 
       <section style={section}>
         <h2 style={h}>3. Third-Party Services and Their Cookies</h2>
-        <p style={s}>Nova fetches content from third-party APIs server-side (Ticketmaster, Unsplash, Pexels, OpenStreetMap, Wikipedia, Anthropic). These requests are made from our servers — not from your browser — so these services do not set cookies on your device. Google OAuth (used for sign-in) may set authentication-related cookies during the sign-in redirect. These are strictly necessary for authentication.</p>
+        <p style={s}>Nova fetches content from third-party APIs server-side (Ticketmaster, Unsplash, Pexels, OpenStreetMap, Wikipedia, Wikidata, public tourism and town websites). These requests are made from our servers — not from your browser — so these services do not set cookies on your device. Google OAuth (used for sign-in) may set authentication-related cookies during the sign-in redirect. These are strictly necessary for authentication.</p>
       </section>
 
       <section style={section}>

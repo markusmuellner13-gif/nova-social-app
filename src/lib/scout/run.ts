@@ -1,0 +1,199 @@
+// Nova Scout — the app's own AI for finding things to do.
+//
+// Each run it picks the town websites most worth opening right now, finds and
+// reads their events, stores them, and learns: which links lead to events,
+// which titles aren't events, what kind of event a title describes, and which
+// countries' websites repay a visit. Nothing here calls another company's AI.
+// See docs/NOVA_SCOUT.md.
+
+import type { ApiPost } from '@/lib/sources/shared';
+import { fetchOgImage, haversineKm, todayStr } from '@/lib/sources/shared';
+import { toApiPost, type CrawledEvent } from '@/lib/sources/webCrawler';
+import { validateBatch } from '@/lib/eventValidation';
+import { curate } from '@/lib/brain/curator';
+import type { Town } from '@/lib/brain/towns';
+import { postToRow, readTopicExamples, upsertEvents } from '@/lib/eventsDb';
+import { commonsPhoto, townPhotos } from '@/lib/atlas/wikidata';
+import { features } from './model';
+import { hours, loadShard, loadState, remember, saveShard, saveState, shardOf, SHARDS, takeShards, type Shard } from './memory';
+import { soundsLikeNoEvent, TOPICS, type TopicModel } from './topic';
+import { scoutTowns, type ScoutTown } from './towns';
+import { visitSite, type VisitResult } from './visit';
+
+const PARALLEL = 14;
+const SHARDS_PER_RUN = 2;
+const NEAR_USERS_KM = 25;
+const MAX_EVENTS_PER_SITE = 40;
+const DAYS_AHEAD = 200;
+const POSTER_LOOKUPS = 6;
+// A visit is at most five pages and a robots file; nothing starts later than this.
+const LAST_START_BEFORE_END_MS = 45_000;
+
+/** What a site is worth right now. Higher goes first; below 0 is not due. */
+export function priority(
+  town: ScoutTown, known: { next: number; y: number } | undefined, countryRate: number, nearUsers: boolean, now: number, random: number,
+): number {
+  if (known && known.next > now) return -1;
+  const wanted = nearUsers ? 5 : 0;
+  if (known?.y) return wanted + 3 + Math.min(1, known.y / 40);
+  // Never seen, or came up empty: by how well its country does, how many people
+  // live there, and a good share of chance — a scout that only goes where it
+  // has already been finds nothing new.
+  return wanted + (known ? 0 : 0.6) + countryRate + Math.log10(Math.max(10, town.people)) / 8 + random * 0.8;
+}
+
+/** Thompson-style guess at a country's hit rate: sure of itself only with data. */
+export function guessRate([visits, hits]: [number, number] = [0, 0], random = Math.random()): number {
+  const mean = (hits + 1) / (visits + 2);
+  const spread = Math.sqrt((mean * (1 - mean)) / (visits + 3));
+  return Math.max(0, Math.min(1, mean + (random * 2 - 1) * 1.5 * spread));
+}
+
+/** A crest or banner that sits on every entry is not a photo of any of them. */
+export function dropSharedPictures(events: CrawledEvent[]): CrawledEvent[] {
+  const titles = new Map<string, Set<string>>();
+  for (const e of events) if (e.image) (titles.get(e.image) ?? titles.set(e.image, new Set()).get(e.image)!).add(e.name);
+  return events.map(e => (e.image && titles.get(e.image)!.size > 1 ? { ...e, image: undefined } : e));
+}
+
+async function addPosters(events: CrawledEvent[], source: string): Promise<void> {
+  const need = events.filter(e => !e.image && e.url && e.url !== source).slice(0, POSTER_LOOKUPS);
+  await Promise.all(need.map(async e => { e.image = (await fetchOgImage(e.url, 3_500)) ?? undefined; }));
+}
+
+function toPosts(events: CrawledEvent[], town: ScoutTown, source: string, topic: TopicModel): ApiPost[] {
+  const last = new Date(Date.now() + DAYS_AHEAD * 86_400_000).toISOString().slice(0, 10);
+  const posts: ApiPost[] = [];
+  for (const [i, e] of events.entries()) {
+    if (e.startDate.slice(0, 10) > last) continue;
+    const until = e.endDate && e.endDate > e.startDate ? ` Runs until ${e.endDate.slice(0, 10)}.` : '';
+    const about = e.description && e.description !== e.name ? `${e.description}${until}` : until ? `${e.name}.${until}` : '';
+    const post = toApiPost(
+      { ...e, description: about, url: e.url || source, image: e.image?.replace(/^http:/, 'https:'), organizer: e.organizer || town.city, locality: undefined },
+      i, town.city, town.country, town.lat, town.lng, topic.classify(e.name, e.description),
+    );
+    if (post) posts.push(post);
+  }
+  return posts;
+}
+
+export interface ScoutReport {
+  visited: number; reachable: number; productive: number; events: number; written: number;
+  lessons: number; topicLessons: number; withPhoto: number; due: number; sites: number; shards: number[];
+  examples: string[]; totals: Record<string, number>;
+}
+
+export async function runScout(opts: { budgetMs: number; people: Town[]; room: number }): Promise<ScoutReport> {
+  const started = Date.now();
+  const end = started + opts.budgetMs;
+  const state = await loadState();
+  const today = todayStr();
+  const now = hours();
+
+  // ── School ────────────────────────────────────────────────────────────────
+  // Ticket platforms say what kind of event each listing is. Those labels teach
+  // the classifier the words it then recognises on a village notice board.
+  let topicLessons = 0;
+  for (const { title, category } of await readTopicExamples([...TOPICS], 500).catch(() => [])) {
+    state.topic.train(title, category);
+    state.sense.train(features(title), true, 0.5);
+    topicLessons++;
+  }
+
+  // ── Choosing where to go ──────────────────────────────────────────────────
+  const towns = scoutTowns();
+  const shardIds = await takeShards(SHARDS_PER_RUN, state);
+  const shards = new Map<number, Shard>(await Promise.all(shardIds.map(async n => [n, await loadShard(n)] as const)));
+  const rates = new Map<string, number>();
+  const rate = (c: string) => { if (!rates.has(c)) rates.set(c, guessRate(state.countries[c])); return rates.get(c)!; };
+  const queue = towns
+    .filter(t => shards.has(shardOf(t.website)))
+    .map(town => {
+      const near = opts.people.some(p => Math.abs(p.lat - town.lat) < 0.4 && haversineKm(p.lat, p.lng, town.lat, town.lng) < NEAR_USERS_KM);
+      return { town, p: priority(town, shards.get(shardOf(town.website))![town.website], rate(town.country), near, now, Math.random()) };
+    })
+    .filter(x => x.p >= 0)
+    .sort((a, b) => b.p - a.p);
+
+  const report: ScoutReport = {
+    visited: 0, reachable: 0, productive: 0, events: 0, written: 0, lessons: 0, topicLessons, withPhoto: 0,
+    due: queue.length, sites: towns.length, shards: shardIds, examples: [], totals: {},
+  };
+
+  // ── Going ─────────────────────────────────────────────────────────────────
+  const found: { town: ScoutTown; posts: ApiPost[] }[] = [];
+  let next = 0;
+  const store = async (batch: typeof found) => {
+    await addTownPhotos(batch, shards).catch(() => {});
+    const rows = batch.flatMap(({ town, posts }) => {
+      const { valid } = validateBatch(posts, { cityLat: town.lat, cityLng: town.lng, maxKm: 60 });
+      return curate(valid).kept.map(p => postToRow(p, 'scout', town.country));
+    }).slice(0, Math.max(0, opts.room - report.written));
+    report.withPhoto += rows.filter(r => r.image).length;
+    report.written += await upsertEvents(rows, { budgetMs: Math.max(3_000, end - Date.now()) });
+  };
+  let storing: Promise<void> = Promise.resolve();
+
+  await Promise.all(Array.from({ length: PARALLEL }, async () => {
+    while (next < queue.length && Date.now() < end - LAST_START_BEFORE_END_MS) {
+      const { town } = queue[next++];
+      const shard = shards.get(shardOf(town.website))!;
+      let r: VisitResult;
+      try {
+        r = await visitSite({ website: town.website, country: town.country, today, known: shard[town.website]?.u }, state.link);
+      } catch { continue; }
+      report.visited++;
+      if (r.reachable) report.reachable++;
+      report.lessons += r.lessons;
+      for (const t of r.rejected) state.sense.train(features(t), false);
+      const events = r.events.filter(e => !soundsLikeNoEvent(state.sense, e.name)).slice(0, MAX_EVENTS_PER_SITE);
+      if (r.published > 0) for (const e of events.slice(0, 5)) state.sense.train(features(e.name), true);
+
+      shard[town.website] = remember(shard[town.website], { source: r.source, events: events.length, reachable: r.reachable }, now);
+      const c = (state.countries[town.country] ??= [0, 0]);
+      c[0]++;
+      if (events.length === 0) continue;
+      c[1]++;
+      report.productive++;
+      report.events += events.length;
+      await addPosters(events, r.source ?? town.website);
+      const posts = toPosts(dropSharedPictures(events), town, r.source ?? town.website, state.topic);
+      if (posts.length === 0) continue;
+      if (report.examples.length < 12) report.examples.push(`${town.city}: ${posts[0].title} (${posts[0].eventDateRaw}, ${posts[0].category})`);
+      found.push({ town, posts });
+      // Written in batches along the way, so a run that is cut short has still
+      // delivered most of what it found. One writer at a time.
+      if (found.length >= 25) { const batch = found.splice(0); storing = storing.then(() => store(batch)).catch(() => {}); }
+    }
+  }));
+  await storing;
+  if (found.length) await store(found).catch(() => {});
+
+  // ── Remembering ───────────────────────────────────────────────────────────
+  const t = state.totals;
+  t.visits += report.visited; t.productive += report.productive; t.events += report.events; t.written += report.written; t.runs++;
+  state.shard = (state.shard + SHARDS_PER_RUN) % SHARDS;
+  await Promise.all([saveState(state), ...shardIds.map(n => saveShard(n, shards.get(n)!))]);
+  report.totals = { ...t, linkLessons: state.link.seen, topicLessons: state.topic.seen, senseLessons: state.sense.seen };
+  return report;
+}
+
+/**
+ * An event without a picture of its own gets a photo of the town it is in —
+ * said to be exactly that on the card (`imageOf`), never passed off as the event.
+ */
+async function addTownPhotos(batch: { town: ScoutTown; posts: ApiPost[] }[], shards: Map<number, Shard>): Promise<void> {
+  const memory = (t: ScoutTown) => shards.get(shardOf(t.website))?.[t.website];
+  const bare = batch.filter(b => b.posts.some(p => !p.image));
+  const unknown = bare.filter(b => memory(b.town)?.p === undefined).map(b => b.town.website);
+  if (unknown.length) {
+    const photos = await townPhotos(unknown);
+    if (photos) for (const w of unknown) { const m = shards.get(shardOf(w))?.[w]; if (m) m.p = photos.get(w) ?? []; }
+  }
+  for (const { town, posts } of bare) {
+    const files = memory(town)?.p;
+    if (!files?.length) continue;
+    // Which one is fixed by the event's id, so it doesn't change on the next visit.
+    for (const p of posts) if (!p.image) { p.image = commonsPhoto(files[[...p.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % files.length]); p.imageOf = town.city; }
+  }
+}

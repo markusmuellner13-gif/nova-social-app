@@ -5,6 +5,7 @@
 // relevant key is missing, so /api/feed falls back to the live-API path and the
 // app keeps working exactly as before.
 
+import { isAdultOnly } from '@/lib/adultOnly';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { cacheIncr } from './serverCache';
 import { canonicalCity } from './cityName';
@@ -13,6 +14,7 @@ import type { ApiPost } from '@/lib/sources/shared';
 import { enforceRealImages } from '@/lib/sources/realImage';
 import { cleanTitle, titleFromCaption } from './postTitle';
 import type { Box, PinRow } from './mapPins';
+import { packPost, unpackPost, type StoredPost } from './postStorage';
 
 const url        = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
 const anonKey    = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
@@ -32,7 +34,8 @@ export const dbWriteEnabled = writeClient !== null;
 // including ones a cron re-writes later, and there is no window where the old
 // images come back.
 function readPosts(data: unknown): ApiPost[] {
-  const posts = ((data ?? []) as { raw: ApiPost }[]).map(r => r.raw).filter(Boolean);
+  const posts = ((data ?? []) as { raw: StoredPost }[]).filter(r => r.raw).map(r => unpackPost(r.raw))
+    .filter(p => !isAdultOnly(p.title, p.organizer));
   return enforceRealImages(posts);
 }
 
@@ -58,7 +61,7 @@ export interface EventRow {
   organizer?: string | null;
   is_event?: boolean;
   popularity?: number;
-  raw: ApiPost;
+  raw: StoredPost;
   expires_at: string;           // ISO timestamptz — required
 }
 
@@ -66,10 +69,15 @@ export interface EventRow {
 // `country` comes from the ingest work item (the feed payload carries it at the
 // top level, individual posts don't), so we can store it on the row for
 // country-level fallback queries.
-export function postToRow(post: ApiPost & { eventDateRaw?: string | null }, source: string, country?: string | null, defaultExpiryDays = 3): EventRow {
+export function postToRow(
+  post: ApiPost & { eventDateRaw?: string | null }, source: string, country?: string | null,
+  // A museum is still there next month; an undated listing may not be. Places used
+  // to get 3 days too, so the catalogue emptied itself between sweeps.
+  defaultExpiryDays = post.isEvent === false ? 45 : 3,
+): EventRow {
   const now = Date.now();
   const startMs = post.eventDateRaw ? Date.parse(`${post.eventDateRaw}T00:00:00Z`) : NaN;
-  // Events expire the day after they happen; places/no-date rows live a few days.
+  // Events expire the day after they happen; the rest after `defaultExpiryDays`.
   const expiresMs = Number.isFinite(startMs)
     ? startMs + 36 * 60 * 60 * 1000
     : now + defaultExpiryDays * 24 * 60 * 60 * 1000;
@@ -83,7 +91,9 @@ export function postToRow(post: ApiPost & { eventDateRaw?: string | null }, sour
     // The caption line stays as a fallback for sources that carry no name, but
     // it now goes through cleanTitle so a URL can never be stored as a title.
     title: cleanTitle(post.title, 300) || titleFromCaption(post.caption, 300) || null,
-    description: post.caption ?? null,
+    // The caption lives in `raw`, which is what every reader uses. A second copy
+    // here was a sixth of the table.
+    description: null,
     // Canonicalised so German/Italian/etc. sources don't create a second row for
     // a city we already have — "Wien" and "Vienna" were two buckets, splitting
     // Vienna's corpus 314/107 and shrinking the feed for whoever landed in the
@@ -101,7 +111,7 @@ export function postToRow(post: ApiPost & { eventDateRaw?: string | null }, sour
     organizer: post.organizer ?? null,
     is_event: post.isEvent ?? true,
     popularity: post.likes ?? 0,
-    raw: post,
+    raw: packPost(post),
     expires_at: new Date(expiresMs).toISOString(),
   };
 }
@@ -177,9 +187,30 @@ export function dedupeRowsById<T extends { id: string }>(rows: T[]): T[] {
   return byId.size === rows.length ? rows : [...byId.values()];
 }
 
+/**
+ * A photo, once found, is kept. The same café swept again a week later often
+ * arrives without its picture (a budget was used up, a website was slow), and
+ * writing that over the stored row threw the picture away again.
+ */
+async function keepStoredPhotos(rows: EventRow[]): Promise<EventRow[]> {
+  const bare = rows.filter(r => !r.image);
+  if (!writeClient || bare.length === 0) return rows;
+  try {
+    const { data, error } = await writeClient
+      .from('events').select('id, image, raw').in('id', bare.map(r => r.id)).neq('image', '')
+      .abortSignal(AbortSignal.timeout(4_000));
+    if (error || !data?.length) return rows;
+    const had = new Map((data as { id: string; image: string; raw: StoredPost }[]).map(r => [r.id, r]));
+    return rows.map(r => {
+      const old = r.image ? undefined : had.get(r.id);
+      return old ? { ...r, image: old.image, raw: { ...r.raw, image: old.image, ...(old.raw.images ? { images: old.raw.images } : {}), ...(old.raw.imageOf ? { imageOf: old.raw.imageOf } : {}) } } : r;
+    });
+  } catch { return rows; }
+}
+
 export async function upsertEvents(
   rows: EventRow[],
-  opts: { budgetMs?: number } = {},
+  opts: { budgetMs?: number; chunk?: number } = {},
 ): Promise<number> {
   if (!writeClient || rows.length === 0) return 0;
   // Postgres rejects an upsert that touches the same id twice in ONE statement
@@ -189,11 +220,12 @@ export async function upsertEvents(
   rows = dedupeRowsById(rows);
 
   const deadline = Date.now() + Math.max(1_000, opts.budgetMs ?? UPSERT_DEFAULT_BUDGET_MS);
+  const size = opts.chunk ?? UPSERT_CHUNK;
   let written = 0;
   let firstError: string | null = null;
   let ranOutOfTime = false;
 
-  for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
+  for (let i = 0; i < rows.length; i += size) {
     const remaining = deadline - Date.now();
     // Stop cleanly rather than starting a request there is no time for. The bar
     // is low on purpose: the request below is hard-bounded by `remaining`, so a
@@ -202,7 +234,7 @@ export async function upsertEvents(
     // rows we could have written.
     if (remaining < 750) { ranOutOfTime = true; break; }
 
-    const chunk = rows.slice(i, i + UPSERT_CHUNK);
+    const chunk = await keepStoredPhotos(rows.slice(i, i + size));
     let error = await upsertChunk(chunk, Math.min(UPSERT_TIMEOUT_MS, remaining));
 
     // One retry, and only for the stalls this is here to survive. A constraint
@@ -243,7 +275,7 @@ export async function queryEventsNear(opts: {
     in_after: opts.afterIso ?? null,
     in_limit: opts.limit,
     in_offset: opts.offset,
-  });
+  }).select('raw');
   if (error) { console.error('[eventsDb/query]', error.message); return []; }
   return readPosts(data);
 }
@@ -264,7 +296,7 @@ export async function queryEventsNearAny(opts: {
     in_after: opts.afterIso ?? null,
     in_limit: opts.limit,
     in_offset: opts.offset,
-  });
+  }).select('raw');
   if (error) { console.error('[eventsDb/queryAny]', error.message); return []; }
   return readPosts(data);
 }
@@ -286,7 +318,7 @@ export async function queryTopEventsNear(opts: {
     in_after: new Date().toISOString(),
     in_limit: opts.limit,
     in_offset: 0,
-  });
+  }).select('raw');
   if (error) { console.error('[eventsDb/topNear]', error.message); return []; }
   return readPosts(data);
 }
@@ -310,20 +342,58 @@ export async function queryEventsByCountry(opts: {
   return readPosts(data);
 }
 
-// A sample of live events from everywhere, for the brain's nightly check. Public
-// anon read (RLS). The globe has its own reader below.
-export async function sampleEventsWorldwide(limit = 1500): Promise<ApiPost[]> {
+// A sample of live events from everywhere, for the brain's nightly check: a slice
+// from a random point of the id order. This used to sort the whole table by
+// popularity first, which ran into the 3-second limit as the table grew.
+export async function sampleEventsWorldwide(limit = 1000): Promise<ApiPost[]> {
   if (!readClient) return [];
+  const from = `${['eb', 'nova', 'tm', 'sg', 'ef'][Math.floor(Math.random() * 5)]}_${Math.random().toString(36).slice(2, 4)}`;
   const { data, error } = await readClient
     .from('events')
     .select('raw')
+    .gte('id', from)
     .gt('expires_at', new Date().toISOString())
-    .not('lat', 'is', null)
-    .order('popularity', { ascending: false })
-    .limit(limit);
+    .order('id', { ascending: true })
+    .limit(Math.min(1000, limit));
   if (error) { console.error('[eventsDb/sample]', error.message); return []; }
   return readPosts(data)
-    .filter(p => p && p.location && Number.isFinite(p.location.lat) && Number.isFinite(p.location.lng));
+    .filter(p => p.location && Number.isFinite(p.location.lat) && Number.isFinite(p.location.lng));
+}
+
+// ── Size ─────────────────────────────────────────────────────────────────────
+// The free database plan holds 500 MB. At about 1.4 KB per row with its indexes
+// this many rows stay comfortably inside it; the jobs that ADD things stop here
+// and carry on once expired events have made room.
+export const ROW_LIMIT = 230_000;
+
+/** How many rows there are, roughly (the planner's estimate). Null if unknown. */
+export async function countRows(onlyPlaces = false): Promise<number | null> {
+  const db = writeClient ?? readClient;
+  if (!db) return null;
+  try {
+    let q = db.from('events').select('id', { count: 'estimated', head: true });
+    if (onlyPlaces) q = q.eq('is_event', false);
+    const { count, error } = await q.abortSignal(AbortSignal.timeout(8_000));
+    return error ? null : count;
+  } catch { return null; }
+}
+
+/** Listings whose category their ticket platform stated — lessons for the scout. */
+export async function readTopicExamples(topics: string[], limit: number): Promise<{ title: string; category: string }[]> {
+  if (!readClient) return [];
+  const per = Math.ceil(limit / topics.length);
+  const lists = await Promise.all(topics.map(async category => {
+    const day = new Date(Date.now() + Math.floor(Math.random() * 60) * 86_400_000).toISOString();
+    const { data } = await readClient
+      .from('events').select('title, category')
+      .eq('category', category).in('source', ['tm', 'eb', 'sg', 'ef']).gte('start_at', day)
+      .order('start_at', { ascending: true }).limit(per)
+      .abortSignal(AbortSignal.timeout(4_000));
+    return (data ?? []) as { title: string | null; category: string }[];
+  }));
+  // Shuffled, so the model doesn't see a hundred concerts and then a hundred matches.
+  return lists.flat().filter((r): r is { title: string; category: string } => Boolean(r.title))
+    .map(r => [Math.random(), r] as const).sort((x, y) => x[0] - y[0]).map(([, r]) => r);
 }
 
 // ── Map pins ─────────────────────────────────────────────────────────────────
@@ -331,43 +401,49 @@ export async function sampleEventsWorldwide(limit = 1500): Promise<ApiPost[]> {
 // one at a time, when somebody taps a pin.
 const PIN_COLUMNS = 'id, category, lat, lng, title, event_date_raw';
 const PIN_PAGE = 1000;           // PostgREST's row cap per request
-const PIN_MAX_PAGES = 40;
+const PIN_MAX_PAGES = 150;
 const PIN_PARALLEL = 4;          // the pool is shared with the feed and ingestion
 const PIN_TIMEOUT_MS = 6_000;
 
+/** The categories events are filed under; one index range each. */
+const EVENT_CATEGORIES = ['events', 'community', 'art', 'music', 'sports', 'food', 'fitness', 'outdoors', 'travel', 'tech', 'pets', 'lifestyle', 'sightseeing', 'shops', 'fashion', 'venues'];
+
 /**
- * Every live event on Earth, for the globe. This used to be "the 450 most
- * popular", but `popularity` is 0 on every row, so it was an arbitrary 450 that
- * left most of the world blank. Throws on a failed page: a globe quietly missing
- * a third of its events must not be cached as if it were complete.
+ * Every live event on Earth, for the globe. Read category by category, in date
+ * order: that follows the (category, start_at) index, so it never has to look at
+ * the hundred thousand places in the same table. Throws on a failed page: a
+ * globe quietly missing a third of its events must not be cached as complete.
  */
 export async function readAllEventPins(): Promise<PinRow[]> {
-  if (!readClient) return [];
+  const db = writeClient ?? readClient;
+  if (!db) return [];
   const now = new Date().toISOString();
-  const { count, error } = await readClient
-    .from('events')
-    .select('id', { count: 'exact', head: true })
-    .eq('is_event', true).gt('expires_at', now).not('lat', 'is', null)
-    .abortSignal(AbortSignal.timeout(PIN_TIMEOUT_MS));
-  if (error) throw new Error(`[eventsDb/pins] ${error.message || 'count failed'}`);
-  const pages = Math.min(PIN_MAX_PAGES, Math.ceil((count ?? 0) / PIN_PAGE));
-  const out: PinRow[][] = new Array(pages);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(PIN_PARALLEL, pages) }, async () => {
-    while (next < pages) {
-      const page = next++;
-      const { data, error: pageError } = await readClient
-        .from('events')
-        .select(PIN_COLUMNS)
-        .eq('is_event', true).gt('expires_at', now).not('lat', 'is', null)
-        .order('id', { ascending: true })
-        .range(page * PIN_PAGE, page * PIN_PAGE + PIN_PAGE - 1)
-        .abortSignal(AbortSignal.timeout(PIN_TIMEOUT_MS));
-      if (pageError) throw new Error(`[eventsDb/pins] ${pageError.message || 'page failed'}`);
-      out[page] = (data ?? []) as PinRow[];
+  const today = new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString();
+  const out: PinRow[] = [];
+  let pages = 0;
+  const queue = [...EVENT_CATEGORIES];
+  await Promise.all(Array.from({ length: PIN_PARALLEL }, async () => {
+    for (let category = queue.shift(); category; category = queue.shift()) {
+      for (let from = 0; pages < PIN_MAX_PAGES; from += PIN_PAGE) {
+        pages++;
+        const { data, error } = await db
+          .from('events')
+          .select(PIN_COLUMNS)
+          .eq('category', category).gte('start_at', today).gt('expires_at', now).eq('is_event', true)
+          .order('start_at', { ascending: true }).order('id', { ascending: true })
+          .range(from, from + PIN_PAGE - 1)
+          .abortSignal(AbortSignal.timeout(PIN_TIMEOUT_MS));
+        if (error) throw new Error(`[eventsDb/pins] ${error.message || 'page failed'}`);
+        out.push(...((data ?? []) as PinRow[]));
+        if ((data?.length ?? 0) < PIN_PAGE) break;
+      }
     }
   }));
-  return out.flat();
+  return out;
+}
+
+function boxPolygon({ west: w, south: s, east: e, north: n }: Box): string {
+  return `SRID=4326;POLYGON((${w} ${s},${e} ${s},${e} ${n},${w} ${n},${w} ${s}))`;
 }
 
 /** Everything inside a box: events first (soonest first), then places. */
@@ -378,8 +454,8 @@ export async function readPinsInBox(box: Box, opts: { eventsOnly: boolean; limit
       .from('events')
       .select(PIN_COLUMNS)
       .gt('expires_at', new Date().toISOString())
-      .gte('lat', box.south).lte('lat', box.north)
-      .gte('lng', box.west).lt('lng', box.east);
+      // Through the spatial index: comparing lat and lng read the whole table.
+      .filter('geom', 'ov', boxPolygon(box));
     if (opts.eventsOnly) q = q.eq('is_event', true);
     const { data, error } = await q
       .order('is_event', { ascending: false })
@@ -409,6 +485,29 @@ export async function readPostById(id: string): Promise<ApiPost | null> {
   return readPosts(data)[0] ?? null;
 }
 
+/** OpenStreetMap places still without a photo, in id order after `afterId`. */
+export async function readBarePlaces(afterId: string, limit: number): Promise<ApiPost[]> {
+  if (!writeClient) return [];
+  const { data, error } = await writeClient
+    .from('events').select('raw')
+    .gt('id', afterId || 'osm_').lt('id', 'osm`').eq('image', '').gt('expires_at', new Date().toISOString())
+    .order('id', { ascending: true }).limit(limit)
+    .abortSignal(AbortSignal.timeout(8_000));
+  if (error) throw new Error(`[eventsDb/bare] ${error.message || 'query failed'}`);
+  return readPosts(data);
+}
+
+/** Give a stored place the photo that was found for it. */
+export async function savePhoto(post: ApiPost, image: string): Promise<boolean> {
+  if (!writeClient) return false;
+  try {
+    const { error } = await writeClient.from('events')
+      .update({ image, raw: packPost({ ...post, image }) }).eq('id', post.id)
+      .abortSignal(AbortSignal.timeout(8_000));
+    return !error;
+  } catch { return false; }
+}
+
 // ── Housekeeping ─────────────────────────────────────────────────────────────
 //
 // This used to be `DELETE FROM events WHERE expires_at < now()` with no bound
@@ -430,7 +529,8 @@ export async function readPostById(id: string): Promise<ApiPost | null> {
 // timeout. Deleting by explicit id list keeps each statement small and known.
 
 const PURGE_LOCK_TTL_S = 60 * 60;
-const PURGE_MAX_ROWS = 500;
+const PURGE_MAX_ROWS = 6_000;     // an hour's worth: thousands of events end every day
+const PURGE_CHUNK = 200;
 const PURGE_TIMEOUT_MS = 8_000;
 // Expired rows are harmless, so let them settle before deleting. This keeps the
 // purge off rows an in-flight ingest may be re-upserting right now.
@@ -534,26 +634,37 @@ async function purgeExpiredSlice(): Promise<number> {
   if (!writeClient) return 0;
   const cutoff = new Date(Date.now() - PURGE_GRACE_MS).toISOString();
   try {
-    const { data, error } = await writeClient
-      .from('events')
-      .select('id')
-      .lt('expires_at', cutoff)
-      .limit(PURGE_MAX_ROWS)
-      .abortSignal(AbortSignal.timeout(PURGE_TIMEOUT_MS));
-    if (error || !data?.length) return 0;
-
-    const ids = (data as { id: string }[]).map(r => r.id);
-    const { error: delError } = await writeClient
-      .from('events')
-      .delete()
-      .in('id', ids)
-      .abortSignal(AbortSignal.timeout(PURGE_TIMEOUT_MS));
-    if (delError) { console.error('[eventsDb/purge]', delError.message); return 0; }
-    return ids.length;
+    let deleted = 0;
+    while (deleted < PURGE_MAX_ROWS) {
+      const n = await purgeOneChunk(cutoff);
+      deleted += n;
+      if (n < PURGE_CHUNK) break;
+    }
+    return deleted;
   } catch (err) {
     console.error('[eventsDb/purge]', err instanceof Error ? err.message : 'purge failed');
     return 0;
   }
+}
+
+async function purgeOneChunk(cutoff: string): Promise<number> {
+  if (!writeClient) return 0;
+  const { data, error } = await writeClient
+    .from('events')
+    .select('id')
+    .lt('expires_at', cutoff)
+    .order('expires_at', { ascending: true })
+    .limit(PURGE_CHUNK)
+    .abortSignal(AbortSignal.timeout(PURGE_TIMEOUT_MS));
+  if (error || !data?.length) return 0;
+  const ids = (data as { id: string }[]).map(r => r.id);
+  const { error: delError } = await writeClient
+    .from('events')
+    .delete()
+    .in('id', ids)
+    .abortSignal(AbortSignal.timeout(PURGE_TIMEOUT_MS));
+  if (delError) { console.error('[eventsDb/purge]', delError.message); return 0; }
+  return ids.length;
 }
 
 // ── Legacy crawler copies ────────────────────────────────────────────────────

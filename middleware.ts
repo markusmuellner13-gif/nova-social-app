@@ -6,7 +6,7 @@ import { Redis } from '@upstash/redis';
 // Edge firewall + tiered rate limiting for every /api/* route.
 //
 // WHY: the cost-bearing endpoints (/api/feed, /api/chat, /api/events) call paid
-// third-party APIs (Ticketmaster, Anthropic) and /api/business/checkout creates
+// third-party APIs (Ticketmaster, Google Places) and /api/business/checkout creates
 // Stripe sessions. Without per-IP limits a single client can run up the bill or
 // DoS the app. Each route class gets its own budget; the AI routes are tightest.
 //
@@ -77,7 +77,7 @@ function tierFor(pathname: string): Tier {
   // keeping them adjacent makes the distinction obvious: /api/auth is credential
   // traffic, /api/account is an authenticated user acting on their own data.
   if (pathname.startsWith('/api/auth')) return 'login';
-  if (pathname.startsWith('/api/image-proxy')) return 'asset';
+  if (pathname.startsWith('/api/image-proxy') || pathname.startsWith('/api/aerial')) return 'asset';
   if (pathname.startsWith('/api/feed')) return 'feed';
   if (pathname.startsWith('/api/map')) return 'map';
   if (

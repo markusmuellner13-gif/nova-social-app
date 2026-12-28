@@ -13,6 +13,7 @@ import { globeStyle, spreadStacked } from '@/lib/mapTheme';
 import { pinToPost, type MapPin } from '@/lib/mapPins';
 import { fetchFullPost, mapPins, type PinState } from '@/lib/pinLoader';
 import { postImageUrl } from '@/lib/imageUrl';
+import { photoOf } from '@/lib/postPhoto';
 import { postTitle } from '@/lib/postTitle';
 import { coverBackground } from '@/components/PostImage';
 import { NAV_CLEARANCE } from '@/components/BottomNav';
@@ -177,6 +178,7 @@ export default function WorldMap({ onPostOpen, focus, onNavigate }: Props) {
   const [farOut, setFarOut] = useState(true);
   const [pinState, setPinState] = useState<PinState>(() => mapPins().state);
   const [count, setCount] = useState(() => mapPins().count);
+  const [places, setPlaces] = useState(() => mapPins().places);
   const [selected, setSelected] = useState<{ pin: MapPin; post: Post } | null>(null);
 
   const pinsById = useRef(new Map<string, { pin: MapPin; at: [number, number] }>());
@@ -294,11 +296,11 @@ export default function WorldMap({ onPostOpen, focus, onNavigate }: Props) {
         };
         unsubscribe = loader.subscribe(() => {
           setPinState(loader.state);
-          setCount(loader.count);
+          setCount(loader.count); setPlaces(loader.places);
           draw();
         });
         setPinState(loader.state);
-        setCount(loader.count);
+        setCount(loader.count); setPlaces(loader.places);
         draw();
         void loader.loadWorld();
         m.on('moveend', e => {
@@ -490,7 +492,7 @@ export default function WorldMap({ onPostOpen, focus, onNavigate }: Props) {
           <div className="absolute left-3 px-2.5 py-1 rounded-full text-xs font-semibold pointer-events-none"
             style={{ top, background: 'rgba(24,16,44,0.88)', color: '#c4b5fd', border: '1px solid rgba(139,92,246,0.35)' }}>
             {broken ? '🌍 This device can’t show the map'
-              : pinState === 'ready' ? `🌍 ${count.toLocaleString('en-US')} live events`
+              : pinState === 'ready' ? `🌍 ${count.toLocaleString('en-US')} live events${places >= 1000 ? ` · ${(Math.floor(places / 1000) * 1000).toLocaleString('en-US')}+ places` : ''}`
               : pinState === 'loading' ? '🌍 Loading live events…'
               : '🌍 Live map unavailable right now'}
           </div>
@@ -524,8 +526,8 @@ export default function WorldMap({ onPostOpen, focus, onNavigate }: Props) {
                 <div className="flex gap-3">
                   <div className="w-16 h-16 rounded-xl overflow-hidden flex-shrink-0 flex items-center justify-center text-2xl"
                     style={{ background: coverBackground(title) }}>
-                    {selected.post.image
-                      ? <img key={selected.post.image} src={postImageUrl(selected.post.image, 256)} alt="" className="w-full h-full object-cover" onError={e => { e.currentTarget.style.visibility = 'hidden'; }} />
+                    {photoOf(selected.post)
+                      ? <img key={photoOf(selected.post)} src={postImageUrl(photoOf(selected.post), 256)} alt="" className="w-full h-full object-cover" onError={e => { e.currentTarget.style.visibility = 'hidden'; }} />
                       : CATEGORY_EMOJI[selected.pin.category] ?? '📍'}
                   </div>
                   <div className="flex-1 min-w-0">

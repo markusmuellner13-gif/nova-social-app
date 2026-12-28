@@ -251,7 +251,7 @@ is the one place any part of an email becomes public.
   Supabase anon key, the Turnstile **site** key, the VAPID **public** key, the
   Sentry DSN, AdSense IDs. No secret is exposed to the browser.
 - No client component references `SERVICE_ROLE`, `CRON_SECRET`, `ADMIN_SECRET`,
-  `STRIPE_SECRET` or `ANTHROPIC_API_KEY`.
+  `STRIPE_SECRET` or `SUPABASE_SERVICE_ROLE_KEY`.
 
 Note that the Supabase anon key being public is **by design and unavoidable** —
 the browser must authenticate to Supabase somehow. It is safe precisely because

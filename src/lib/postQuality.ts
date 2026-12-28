@@ -21,6 +21,7 @@
 //   • a date — places aren't events, and "Date TBC" events are still real.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { isAdultOnly } from './adultOnly';
 import { postTitle } from './postTitle';
 
 type QualityPost = {
@@ -55,6 +56,8 @@ export function hasCoreContent(post: QualityPost): boolean {
 
   // 1. It must be able to name itself.
   if (!postTitle(post, '', 90)) return false;
+
+  if (isAdultOnly(post.title, post.user?.name)) return false;
 
   // 2. It must know where it is — the whole premise of the app.
   const place = (post.location?.name ?? '').trim() || (post.eventVenue ?? '').trim();

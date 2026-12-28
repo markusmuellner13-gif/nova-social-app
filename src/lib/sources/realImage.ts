@@ -102,8 +102,10 @@ function norm(s: string | null | undefined): string {
  * venue, showing the artist's real photo on every card. Only genuinely
  * unrelated posts get separated.
  */
-function relationKeys(p: Pick<ApiPost, 'caption' | 'organizer' | 'eventVenue' | 'location' | 'eventUrl'>): string[] {
+function relationKeys(p: Pick<ApiPost, 'caption' | 'organizer' | 'eventVenue' | 'location' | 'eventUrl' | 'imageOf'>): string[] {
   const keys: string[] = [];
+  // Both show their town, and both say so.
+  if (p.imageOf) keys.push(`town:${norm(p.imageOf)}`);
   const org = norm(p.organizer);
   if (org.length >= 3) keys.push(`org:${org}`);
 
