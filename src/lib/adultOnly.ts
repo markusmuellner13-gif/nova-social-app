@@ -7,3 +7,11 @@ const ADULT_ONLY = /(?<![\p{L}])(?:erotic|erotik\p{L}*|er[oó]tic[oa]s?|[eé]rot
 export function isAdultOnly(...names: (string | null | undefined)[]): boolean {
   return names.some(n => Boolean(n) && ADULT_ONLY.test(n as string));
 }
+
+/** For lists that were cached before a name was known to be adult. */
+export function withoutAdultOnly<T>(posts: T[]): T[] {
+  return posts.filter(p => {
+    const { title, organizer, user } = (p ?? {}) as { title?: string; organizer?: string; user?: { name?: string } };
+    return !isAdultOnly(title, organizer, user?.name);
+  });
+}
