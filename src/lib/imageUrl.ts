@@ -64,8 +64,10 @@ function upgradeCommonsFilePath(u: URL): string | null {
   if (u.hostname !== 'commons.wikimedia.org') return null;
   if (!u.pathname.includes('Special:FilePath')) return null;
   const w = parseInt(u.searchParams.get('width') ?? '0', 10);
-  if (w >= 1600) return null;
-  u.searchParams.set('width', '1600');
+  // 1280 is a size Commons keeps ready. Asked for 1600 it renders afresh or sends
+  // the original: 4.7 MB instead of 2.2 for one ski area, on every cold card.
+  if (w === 1280) return null;
+  u.searchParams.set('width', '1280');
   return u.toString();
 }
 

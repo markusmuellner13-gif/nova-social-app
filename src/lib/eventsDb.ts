@@ -361,10 +361,10 @@ export async function sampleEventsWorldwide(limit = 1000): Promise<ApiPost[]> {
 }
 
 // ── Size ─────────────────────────────────────────────────────────────────────
-// The free database plan holds 500 MB. At about 1.4 KB per row with its indexes
-// this many rows stay comfortably inside it; the jobs that ADD things stop here
+// The free database plan holds 500 MB. At about 1.5 KB per row with its indexes
+// (measured during the first fill; older rows are fatter) this many rows stay comfortably inside it; the jobs that ADD things stop here
 // and carry on once expired events have made room.
-export const ROW_LIMIT = 230_000;
+export const ROW_LIMIT = 210_000;
 
 /** How many rows there are, roughly (the planner's estimate). Null if unknown. */
 export async function countRows(onlyPlaces = false): Promise<number | null> {
