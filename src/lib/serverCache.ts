@@ -3,7 +3,7 @@ import { Redis } from '@upstash/redis';
 // ─────────────────────────────────────────────────────────────────────────────
 // Server-side ingestion cache (Upstash Redis, REST — works on Vercel edge/node)
 //
-// WHY: every /api/events request used to hit Ticketmaster / Claude web-search /
+// WHY: every /api/events request used to hit Ticketmaster / the web crawler /
 // Overpass LIVE, per user, per category, per page. That's slow (web search alone
 // is ~10-20s), expensive (AI credits on every scroll), and rate-limited. With
 // this layer, the first request for a city+category computes the result and the
@@ -86,17 +86,6 @@ export async function cacheIncr(key: string, ttlSeconds: number): Promise<number
   try {
     const n = await redis.incr(key);
     if (n === 1) await redis.expire(key, ttlSeconds);
-    return n;
-  } catch { return null; }
-}
-
-// Atomic add — for counters that grow by more than one (e.g. micro-dollars of
-// AI spend). The TTL is set on the first write only, like cacheIncr.
-export async function cacheIncrBy(key: string, by: number, ttlSeconds: number): Promise<number | null> {
-  if (!redis) return null;
-  try {
-    const n = await redis.incrby(key, Math.round(by));
-    if (n === Math.round(by)) await redis.expire(key, ttlSeconds);
     return n;
   } catch { return null; }
 }

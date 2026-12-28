@@ -1,0 +1,166 @@
+// One visit to one town's website: find where its events are, and read them.
+
+import { parse } from 'node-html-parser';
+import { decodeEntities } from '@/lib/htmlEntities';
+import { extractEventsFromHtml, type CrawledEvent } from '@/lib/sources/webCrawler';
+import { linkFeatures, type OnlineModel } from './model';
+import { readEventBlocks, readIcs } from './readEvents';
+import { isNotAnEvent } from './topic';
+import { fold } from './dates';
+import { getPage, getRobots, type Page, type Robots } from './web';
+
+export interface VisitInput {
+  website: string;
+  country: string;
+  today: string;
+  /** Where the events were last time. */
+  known?: string;
+}
+
+export interface VisitResult {
+  reachable: boolean;
+  events: CrawledEvent[];
+  /** The page they were on. */
+  source?: string;
+  pages: number;
+  /** Links judged and whether they turned out to lead to events. */
+  lessons: number;
+  /** Titles it threw out as not being events. */
+  rejected: string[];
+  /** How many events came from published, machine-readable data. */
+  published: number;
+}
+
+const PAGES_PER_VISIT = 5;
+const ENOUGH = 3;
+const MIN_SCORE = 0.12;
+// Portals some town addresses now lead to: their events are not the town's.
+const PORTAL = /(?:^|\.)(?:gem2go\.info|facebook\.com|instagram\.com|google\.[a-z.]+|wikipedia\.org|tiscover\.at)$/i;
+const NOT_A_PAGE = /\.(?:pdf|docx?|xlsx?|zip|jpe?g|png|gif|webp|mp[34]|avi|rss|xml|json)(?:$|\?)/i;
+// Month-by-month views and single entries go on for ever.
+const ENDLESS = /[?&](?:date|month|monat|jahr|year|day|tribe-bar-date|start|page|p|offset)=|\/(?:19|20)\d\d[-/]\d\d/i;
+
+const site = (host: string) => {
+  const parts = host.replace(/^www\./, '').split('.');
+  // gemeinde.gv.at, town.gov.uk, city.lg.jp: the town's name is one label further in.
+  const deep = parts.length > 2 && parts[parts.length - 2].length <= 3;
+  return parts.slice(deep ? -3 : -2).join('.');
+};
+
+interface Link { url: string; f: number[]; score: number }
+
+function linksOn(page: Page, model: OnlineModel, seen: Set<string>): Link[] {
+  let root;
+  try { root = parse(page.body, { comment: false, blockTextElements: { script: false, style: false } }); } catch { return []; }
+  const home = site(new URL(page.url).hostname);
+  const best = new Map<string, Link>();
+  for (const a of root.querySelectorAll('a[href]').slice(0, 900)) {
+    const href = decodeEntities(a.getAttribute('href') ?? '').trim();
+    if (!href || /^(?:#|javascript:|mailto:|tel:|data:)/i.test(href) || NOT_A_PAGE.test(href)) continue;
+    let u: URL;
+    try { u = new URL(href, page.url); } catch { continue; }
+    if (!/^https?:$/.test(u.protocol) || site(u.hostname) !== home) continue;
+    u.hash = '';
+    const url = u.toString();
+    if (seen.has(url) || ENDLESS.test(url) || url.length > 300) continue;
+    const text = decodeEntities(`${a.text} ${a.getAttribute('title') ?? ''}`).replace(/\s+/g, ' ').trim().slice(0, 120);
+    const f = linkFeatures(url, text);
+    const score = f.length ? model.score(f) : 0;
+    const have = best.get(url);
+    if (!have || have.score < score) best.set(url, { url, f, score });
+  }
+  return [...best.values()].sort((a, b) => b.score - a.score);
+}
+
+/** Everything a page says about upcoming events, by whichever reader works. */
+export function readAnyEvents(
+  page: Page, today: string, country: string,
+  opts: { strict?: boolean; onReject?: (title: string) => void; onPublished?: (n: number) => void } = {},
+): CrawledEvent[] {
+  if (/text\/calendar/i.test(page.type) || page.body.startsWith('BEGIN:VCALENDAR')) return readIcs(page.body, today);
+  const dated = (e: CrawledEvent) => /^\d{4}-\d\d-\d\d/.test(e.startDate) && e.startDate.slice(0, 10) >= today && !isNotAnEvent(e.name);
+  const published = extractEventsFromHtml(page.body).filter(dated)
+    .map(e => ({ ...e, startDate: e.startDate.replace(/T00:00.*$/, ''), url: absolute(e.url, page.url), image: e.image ? absolute(e.image, page.url) : undefined }));
+  const read = published.length >= ENOUGH ? [] : readEventBlocks(page.body, { url: page.url, today, country, strict: opts.strict, onReject: opts.onReject });
+  opts.onPublished?.(published.length);
+  const have = new Set(published.map(e => `${fold(e.name)}|${e.startDate.slice(0, 10)}`));
+  return [...published, ...read.filter(e => !have.has(`${fold(e.name)}|${e.startDate.slice(0, 10)}`))].slice(0, 60);
+}
+
+function absolute(u: string, base: string): string {
+  try { return new URL(u || base, base).toString(); } catch { return base; }
+}
+
+const calendarFile = (html: string, base: string): string | null => {
+  const m = /<a[^>]+href=["']([^"']+(?:\.ics|[?&]ical=1|outlook-ical=1)[^"']*)["']/i.exec(html);
+  // One entry's "add to my calendar" link is not the calendar.
+  if (!m || /event\/|eventid|uid=/i.test(m[1])) return null;
+  try { return new URL(decodeEntities(m[1]).replace(/^webcal:/i, 'https:'), base).toString(); } catch { return null; }
+};
+
+export async function visitSite(input: VisitInput, model: OnlineModel): Promise<VisitResult> {
+  const { country, today } = input;
+  const result: VisitResult = { reachable: false, events: [], pages: 0, lessons: 0, rejected: [], published: 0 };
+  const seen = new Set<string>();
+  let robots: Robots = () => true;
+
+  const open = async (url: string): Promise<Page | null> => {
+    if (result.pages >= PAGES_PER_VISIT || seen.has(url)) return null;
+    seen.add(url);
+    const u = new URL(url);
+    if (!robots(u.pathname + u.search)) return null;
+    result.pages++;
+    const page = await getPage(url);
+    if (!page || PORTAL.test(new URL(page.url).hostname)) return null;
+    result.reachable = true;
+    seen.add(page.url);
+    return page;
+  };
+  const read = (page: Page, strict = false) => readAnyEvents(page, today, country, {
+    strict, onReject: t => { if (result.rejected.length < 40) result.rejected.push(t); }, onPublished: n => { result.published += n; },
+  });
+  const keep = (events: CrawledEvent[], source: string) => {
+    if (events.length > result.events.length) { result.events = events; result.source = source; }
+  };
+
+  let start: URL;
+  try { start = new URL(input.website); } catch { return result; }
+  robots = await getRobots(start.origin);
+
+  // Been here before: straight to the page that had the events.
+  if (input.known) {
+    const page = await open(input.known);
+    if (page) keep(read(page), input.known);
+    if (result.events.length > 0) return result;
+  }
+
+  const home = await open(input.website);
+  if (!home) return result;
+
+  // The home page's own teaser list is a last resort, so it is read but does
+  // not end the search.
+  const teaser = read(home, true);
+  let queue = linksOn(home, model, seen);
+  while (queue.length && result.events.length < ENOUGH && result.pages < PAGES_PER_VISIT) {
+    const link = queue.shift()!;
+    if (link.score < MIN_SCORE) break;
+    const page = await open(link.url);
+    if (!page) continue;
+    const events = read(page);
+    // The lesson: did this link lead to events? This is what it learns from.
+    model.train(link.f, events.length >= 2);
+    result.lessons++;
+    keep(events, link.url);
+    if (events.length < ENOUGH) {
+      const ics = calendarFile(page.body, page.url);
+      const file = ics ? await open(ics) : null;
+      if (file) keep(read(file), ics!);
+      // "Leisure" often leads to "Events": look one level further in.
+      const deeper = linksOn(page, model, seen).filter(l => l.score > 0.5).slice(0, 6);
+      const listed = new Set(queue.map(l => l.url));
+      queue = [...queue, ...deeper.filter(l => !listed.has(l.url))].sort((a, b) => b.score - a.score);
+    }
+  }
+  if (teaser.length > result.events.length) keep(teaser, input.website);
+  return result;
+}

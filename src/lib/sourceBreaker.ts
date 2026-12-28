@@ -1,11 +1,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Upstream circuit breaker — stop calling something that just told us to stop.
 //
-// Three different upstreams were failing in a way that retrying cannot fix, and
-// in every case the app kept calling anyway:
+// Several upstreams were failing in a way that retrying cannot fix, and in every
+// case the app kept calling anyway:
 //
-//   • Anthropic  — "credit balance is too low" on EVERY call, for three days.
-//     Each attempt still cost a 7–25s round trip inside a 60s function.
 //   • Google Places (legacy) — REQUEST_DENIED because the key isn't authorised
 //     for that API. That is a console setting; no number of retries changes it.
 //   • Eventbrite / Overpass — 429 and 504. Retrying *immediately* is what earns
@@ -107,7 +105,6 @@ export function resetBreaker(name: string): void {
 const EXPECTED = new Set([
   'EventbriteThrottledError',   // Eventbrite public pages — 721 × HTTP 429 in September
   'OverpassThrottledError',     // every Overpass mirror standing down
-  'ClaudeUnavailableError',     // Anthropic breaker open (out of credit / rate limited)
 ]);
 
 /**

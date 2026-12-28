@@ -30,6 +30,11 @@ const nextConfig: NextConfig = {
   // app. Never set on Vercel, so the web app keeps its server rendering, API
   // routes and middleware untouched.
   ...(process.env.NATIVE_EXPORT === '1' ? { output: 'export' as const, trailingSlash: true } : {}),
+  // Read from disk at run time, which the build can't see by itself.
+  outputFileTracingIncludes: {
+    '/api/cron/scout': ['./data/towns.json.gz'],
+    '/api/cron/atlas': ['./data/atlas.json.gz'],
+  },
   async headers() {
     return [
       {

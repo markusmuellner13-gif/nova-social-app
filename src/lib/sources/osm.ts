@@ -2,7 +2,7 @@
 // local places: restaurants, cafés, bars, pubs, clubs, theatres, cinemas,
 // museums, galleries, churches, parks, markets, libraries, gyms, hotels, thrift
 // shops and more. Every town on earth has these in OSM, so a small-town feed is
-// never empty — and it's all free (no Anthropic/LLM credits).
+// never empty — and it's all free (no paid API).
 //
 // Posts carry the venue's REAL data: opening hours, website, phone, cuisine, and
 // a real photo when OSM has one (image / wikimedia_commons tags) or the venue's

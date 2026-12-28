@@ -69,7 +69,6 @@ honest catch for that is a cron heartbeat (step 3), not an error rule.
 fix, `src/lib/sourceBreaker.ts` stands it down and logs exactly one line:
 
 ```
-[breaker/anthropic]     paused 900s — out of Anthropic credit — top up at console.anthropic.com → Plans & Billing
 [breaker/places-legacy] paused 21600s — legacy Places REQUEST_DENIED — add "Places API" to the key's API restrictions…
 [breaker/eventbrite]    paused 300s — HTTP 429 from the public city pages
 [breaker/overpass:…]    paused 180s — HTTP 429
@@ -79,7 +78,7 @@ Each line already contains the diagnosis and the fix, so an issue alert on
 `message:"[breaker/"` — **any new issue, notify immediately** — is the cheapest
 useful rule here.
 
-Note the two tiers. `anthropic` and `places-*` mean *a human has to do
+Note the two tiers. `places-*` mean *a human has to do
 something* (top up an account, edit a key's restrictions) and should page you.
 `eventbrite` and `overpass:*` are third parties rationing free access; they
 recover on their own and are only worth looking at if they never stop.

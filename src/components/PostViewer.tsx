@@ -105,7 +105,7 @@ export default function PostViewer({ posts, startId, title, onClose }: Props) {
         </header>
 
         <div className="flex-1 overflow-y-auto" style={{ overscrollBehavior: 'contain' }}>
-          {ordered.map(p => <Post key={p.id} post={p} />)}
+          {ordered.map((p, i) => <Post key={p.id} post={p} eager={i < 3} />)}
           <div style={{ height: 'calc(var(--nova-inset-b) + 24px)' }} />
         </div>
       </motion.div>

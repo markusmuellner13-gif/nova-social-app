@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ApiPost, dedupePosts, dropExpired, withDistance, todayStr, haversineKm } from '@/lib/sources/shared';
+import { ApiPost, dedupePosts, dropExpired, withDistance, haversineKm } from '@/lib/sources/shared';
 import { finalizePhotos } from '@/lib/sources/venuePhoto';
 import { resolveRequestGeo } from '@/lib/sources/geocode';
 import { fetchTicketmaster, tmEventToPost, TM_CATEGORY_MAP } from '@/lib/sources/ticketmaster';
@@ -7,16 +7,11 @@ import { fetchEventbriteEvents } from '@/lib/sources/eventbrite';
 import { fetchOverpassPlaces, overpassToPost } from '@/lib/sources/osm';
 import { fetchWikipediaNearby, fetchWikipediaSummary, wikiToPost, isWorthSightseeing, isSettlementArticle } from '@/lib/sources/wikipedia';
 import { fetchSeatGeekEvents } from '@/lib/sources/seatgeek';
-import {
-  enrichEventDescriptions, enrichSightseeingDescriptions,
-  searchRealEventsWithClaude, claudeAvailable,
-} from '@/lib/sources/claudeAI';
 import { crawlCityEvents } from '@/lib/sources/webCrawler';
 import { fetchEventfrogEvents, inEventfrogArea } from '@/lib/sources/eventfrog';
 import { recordTownVisit } from '@/lib/brain/towns';
 import { eventsCacheKey, cacheTtl, cacheGet, cacheSet } from '@/lib/serverCache';
 import { dbReadEnabled, queryEventsNear, queryEventsByCountry } from '@/lib/eventsDb';
-import { aiBudgetExceeded, noteAiCall } from '@/lib/aiBudget';
 import { logSourceError } from '@/lib/sourceBreaker';
 import { recordDemand } from '@/lib/demand';
 import { assessQuality, qualityFloorFor } from '@/lib/brain/quality';
@@ -65,7 +60,7 @@ const EF_CATEGORIES = new Set(['events','music','sports','art','food','community
 
 async function ticketmasterPosts(
   lat: number, lng: number, city: string, category: string, page: number,
-  radius: number, count: number, days: number, tmKey: string, claudeKey?: string
+  radius: number, count: number, days: number, tmKey: string
 ): Promise<{ posts: ApiPost[]; hasMore: boolean }> {
   // Smart radius: expand automatically when the local area is sparse
   let { events, totalPages } = await fetchTicketmaster(lat, lng, category, page, radius, tmKey, days);
@@ -79,24 +74,8 @@ async function ticketmasterPosts(
   }
   if (events.length === 0) return { posts: [], hasMore: false };
 
-  const today = todayStr();
-  const enrichInput = events.map(ev => ({
-    name: ev.name,
-    venue: ev._embedded?.venues?.[0]?.name ?? city,
-    date: ev.dates?.start?.localDate ?? today,
-    time: ev.dates?.start?.localTime?.slice(0, 5) ?? '',
-    genre: ev.classifications?.[0]?.genre?.name ?? ev.classifications?.[0]?.segment?.name ?? 'Event',
-    price: ev.priceRanges?.[0]
-      ? `${ev.priceRanges[0].currency} ${ev.priceRanges[0].min.toFixed(0)}–${ev.priceRanges[0].max.toFixed(0)}`
-      : 'See website',
-  }));
-  const fallbackDescs = events.map(ev => `${ev.name} at ${ev._embedded?.venues?.[0]?.name ?? city}.`);
-  const descriptions = claudeKey
-    ? await enrichEventDescriptions(enrichInput, city, claudeKey).catch(() => fallbackDescs)
-    : fallbackDescs;
-
   return {
-    posts: events.map((ev, i) => tmEventToPost(ev, descriptions[i] ?? '', city)),
+    posts: events.map(ev => tmEventToPost(ev, `${ev.name} at ${ev._embedded?.venues?.[0]?.name ?? city}.`, city)),
     hasMore: page < totalPages - 1,
   };
 }
@@ -129,8 +108,7 @@ async function osmPosts(
 }
 
 async function wikipediaPosts(
-  lat: number, lng: number, city: string, page: number, radius: number, count: number,
-  claudeKey?: string
+  lat: number, lng: number, city: string, page: number, radius: number, count: number
 ): Promise<{ posts: ApiPost[]; hasMore: boolean }> {
   // Each ~50-result search serves 3 pages; deeper pages shift the search
   // centre outward in a ring so sightseeing never runs dry
@@ -154,17 +132,8 @@ async function wikipediaPosts(
 
   const keptPOIs   = kept.map(k => k.poi);
   const summaries  = kept.map(k => k.summary);
-  const poiData = keptPOIs.map((p, i) => ({
-    name: p.title,
-    extract: summaries[i]?.extract ?? `${p.title} is a landmark near ${city}.`,
-  }));
-  const fallbackDescs = poiData.map(p => p.extract.slice(0, 300));
-  const descriptions = claudeKey
-    ? await enrichSightseeingDescriptions(poiData, city, claudeKey).catch(() => fallbackDescs)
-    : fallbackDescs;
-
   const posts = await Promise.all(keptPOIs.map((poi, i) =>
-    wikiToPost(poi, summaries[i], descriptions[i] ?? fallbackDescs[i], city)
+    wikiToPost(poi, summaries[i], (summaries[i]?.extract ?? `${poi.title} is a landmark near ${city}.`).slice(0, 300), city)
   ));
   return { posts, hasMore: offset + count < nearby.length || ring < 8 };
 }
@@ -319,7 +288,7 @@ function rankAndMix(posts: ApiPost[], count: number, category = ''): ApiPost[] {
 // ── Caching wrapper (#1 ingestion pipeline) ───────────────────────────────────
 // Serves from the Redis ingestion cache when warm; on a miss, computes live and
 // stores the result so the next users (and the cron warmer) are instant. The
-// expensive Ticketmaster/Claude/Overpass work runs once per area+category, not
+// expensive Ticketmaster/Overpass work runs once per area+category, not
 // once per user. No-ops transparently when Upstash isn't configured.
 export async function GET(request: NextRequest) {
   // `stream=1` asks for the same feed as NDJSON, delivered in pieces as it is
@@ -622,7 +591,6 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
 
   const tmKey       = process.env.TICKETMASTER_API_KEY;
   const sgKey       = process.env.SEATGEEK_CLIENT_ID;
-  const claudeKey   = process.env.ANTHROPIC_API_KEY;
 
   // ── Pure place categories: OSM is the single source ───────────────────────
   // "Hotels" must mean hotels. These categories describe PLACES, and the only
@@ -699,7 +667,7 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
 
   if (tmKey && TM_CATEGORY_MAP[category]) {
     tasks.push(
-      ticketmasterPosts(lat, lng, city, category, page, radius, count, days, tmKey, claudeKey)
+      ticketmasterPosts(lat, lng, city, category, page, radius, count, days, tmKey)
         .then(r => ({ source: 'ticketmaster', ...r }))
         .catch(err => { logSourceError('[feed/tm]', err); return { source: 'ticketmaster', posts: [], hasMore: false }; })
     );
@@ -734,7 +702,7 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
 
   if (category === 'sightseeing') {
     tasks.push(
-      wikipediaPosts(lat, lng, city, page, radius, count, claudeKey)
+      wikipediaPosts(lat, lng, city, page, radius, count)
         .then(r => ({ source: 'wikipedia', ...r }))
         .catch(err => { logSourceError('[feed/wiki]', err); return { source: 'wikipedia', posts: [], hasMore: false }; })
     );
@@ -780,13 +748,11 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
   const sources = results.filter(r => r.posts.length > 0).map(r => r.source);
   let anyMore = results.some(r => r.hasMore);
 
-  const sparseThreshold = Math.max(3, Math.floor(count / 2));
-
   // ── Nova AI crawler (FREE) — read real events off the web ourselves ───────
   // Our OWN web-reading engine: it fetches public event pages and extracts real
-  // events from their schema.org JSON-LD. No key, no per-call credits. Runs
-  // first whenever the keyed sources are sparse, so most "empty" feeds get
-  // filled for free before we ever consider the paid LLM path below.
+  // events from their schema.org JSON-LD. No key, no per-call credits. The town
+  // and village sites are read around the clock by the scout (lib/scout), whose
+  // finds are already in the database by the time anybody asks.
   // Always crawl web sources to maximise local content density; merge with
   // whatever the keyed APIs already returned so the feed is as full as possible.
   if (category !== 'sightseeing') {
@@ -799,33 +765,6 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
       }
     } catch (err) {
       console.error('[feed/novaAI]', err);
-    }
-  }
-
-  // ── AI web search only when the free sources came up nearly empty ─────────
-  // (saves credits AND latency — it's the slowest source by far). Also gated by
-  // a soft daily spend cap (AI_DAILY_BUDGET) so a traffic spike or a big
-  // ingestion sweep can't run up an unbounded Anthropic bill.
-  // `claudeAvailable()` is checked FIRST and separately from the spend cap: when
-  // the account is out of credit every call fails, and pre-counting a call that
-  // can't happen would burn the daily budget on nothing — so that the moment the
-  // account was topped up, the cap would already be exhausted for the day.
-  if (pool.length < sparseThreshold && claudeKey && await claudeAvailable() && !(await aiBudgetExceeded())) {
-    try {
-      await noteAiCall();
-      const aiPosts = await searchRealEventsWithClaude(
-        city, country, todayStr(), count, page, category, claudeKey, lat, lng
-      );
-      if (aiPosts.length > 0) {
-        pool = dropExpired(dedupePosts([...pool, ...aiPosts]));
-        sources.push('ai_search');
-        anyMore = anyMore || page < 8;
-      }
-    } catch (err) {
-      // The breaker already logged why Anthropic is unavailable, once. Repeating
-      // it per request is what turned a single billing problem into pages of
-      // identical [feed/ai] errors in the Sept 11–13 logs.
-      logSourceError('[feed/ai]', err);
     }
   }
 

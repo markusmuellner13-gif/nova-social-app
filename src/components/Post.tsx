@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import React, { memo, useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Star, Bookmark, MessageCircle, Share2, BadgeCheck, MapPin,
@@ -21,6 +21,7 @@ import CommentsSheet from './CommentsSheet';
 import UserProfileCard from './UserProfileCard';
 import InviteSheet from './InviteSheet';
 import Avatar from './Avatar';
+import { aerialOf, commonsPage } from '@/lib/postPhoto';
 import PostImage, { clampAspect } from './PostImage';
 import PostGallery from './PostGallery';
 import { recordInteraction } from '@/lib/brain/client';
@@ -28,6 +29,9 @@ import { recordInteraction } from '@/lib/brain/client';
 interface Props {
   post: PostType;
   showHint?: boolean;
+  /** Near the top of the list: load its picture right away. The rest load as the
+      reader gets close, instead of ninety of them fighting over the connection. */
+  eager?: boolean;
 }
 
 // ── Countdown helper ──────────────────────────────────────────────────────────
@@ -77,7 +81,11 @@ function friendsGoingText(friends: FriendGoing[]): string {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export default function Post({ post, showHint = false }: Props) {
+// Memoised: the feed re-renders on every pull, filter and new page, and none of
+// that changes the ninety cards already in it.
+export default memo(Post);
+
+function Post({ post, showHint = false, eager = false }: Props) {
   const { isLiked, isSaved, isGoing, hasReminder, likePost, savePost, goPost, addReminder, removeReminder, addToast } = useApp();
   const { t } = useLanguage();
   const liked  = isLiked(post.id);
@@ -253,6 +261,8 @@ export default function Post({ post, showHint = false }: Props) {
   const isLong  = caption.length > 160;
   // Swipeable gallery when the post carries multiple real photos; otherwise just
   // the single image (most posts).
+  const aerial = aerialOf(post);
+  const credit = commonsPage(post.image);
   const gallery = post.images && post.images.length > 1 ? post.images : [post.image];
 
   return (
@@ -357,6 +367,8 @@ export default function Post({ post, showHint = false }: Props) {
           {gallery.length > 1 ? (
             <PostGallery
               images={gallery}
+              eager={eager}
+              fallback={aerial}
               alt={title || post.caption}
               onFirstLoaded={() => setImgLoaded(true)}
               onAspect={setAspect}
@@ -366,8 +378,9 @@ export default function Post({ post, showHint = false }: Props) {
           ) : (
             <PostImage
               src={post.image}
+              fallback={aerial}
               alt={post.caption}
-              priority
+              priority={eager}
               onLoaded={() => setImgLoaded(true)}
               onAspect={setAspect}
               onDoubleClick={handleDoubleTap}
@@ -384,6 +397,18 @@ export default function Post({ post, showHint = false }: Props) {
               </motion.div>
             )}
           </AnimatePresence>
+
+          {/* What the picture is, when it isn't of the event itself, and whose it is. */}
+          {(post.imageOf || credit) && imgLoaded && (
+            <a
+              href={credit ?? undefined} target="_blank" rel="noopener noreferrer"
+              onClick={e => e.stopPropagation()}
+              className="absolute bottom-2 right-2 px-2 py-1 rounded-full text-[10px] font-medium"
+              style={{ background: 'rgba(0,0,0,0.5)', color: 'rgba(255,255,255,0.8)' }}
+            >
+              {post.imageOf ? `📷 ${post.imageOf}${credit ? ' · Wikimedia' : ''}` : '© Wikimedia Commons'}
+            </a>
+          )}
 
           {/* Going count pill — visible on the image so social proof is front and centre */}
           {isEventPost && goingCount > 0 && (

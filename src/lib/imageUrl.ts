@@ -126,6 +126,8 @@ export function postImageUrl(src: string, width: number): string {
       if (inner) src = inner;
     } catch { /* fall through */ }
   }
+  // The aerial view is already the right size; native builds need the origin.
+  if (src.startsWith('/api/aerial')) return `${base()}${src}`;
   if (!/^https?:\/\//i.test(src)) return src;
   return `${base()}/api/image-proxy?url=${encodeURIComponent(src)}&w=${width}`;
 }

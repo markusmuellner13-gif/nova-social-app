@@ -24,12 +24,16 @@ every gated feature (AI, Ticketmaster, Redis, Stripe, Supabase) no-ops cleanly.
 ## Architecture
 
 - **Feed engine** — `src/lib/sources/*` (osm, ticketmaster, seatgeek, eventbrite,
-  wikipedia, claudeAI, geocode, shared). The client (`useAIFeed`) calls
+  wikipedia, geocode, shared). The client (`useAIFeed`) calls
   **`/api/feed`**, which merges all relevant sources, dedupes, ranks and caches.
 - **Serving order** — Redis cache → own events DB (Supabase + PostGIS) → live
   compute. `fresh=1` bypasses cache + DB.
 - **Ingestion** — `/api/cron/ingest` (daily) populates the events DB;
   `/api/cron/warm` pre-warms popular Italian cities.
+- **Nova Scout** — `/api/cron/scout` reads town and village websites around the
+  clock with the app's own small, self-training models; `/api/cron/atlas` fills in
+  places worldwide; `/api/cron/photos` finds missing photos. See
+  [docs/NOVA_SCOUT.md](docs/NOVA_SCOUT.md).
 - **City search** — `/api/geocode` proxies Nominatim server-side (cached,
   rate-limited) so the autocomplete scales without hitting OSM from every browser.
 - **Monetization** — `/business` self-serve paid posts → Stripe Checkout →
@@ -49,7 +53,6 @@ list and notes. Key ones:
 
 | Variable | Purpose |
 | --- | --- |
-| `ANTHROPIC_API_KEY` | AI enrichment + web search |
 | `TICKETMASTER_API_KEY` | Events & sport |
 | `NEXT_PUBLIC_SUPABASE_URL` / `_ANON_KEY` | Auth + DB (client) |
 | `SUPABASE_SERVICE_ROLE_KEY` | DB ingestion + account deletion (server only) |

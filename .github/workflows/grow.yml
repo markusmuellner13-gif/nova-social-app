@@ -1,0 +1,50 @@
+# Fills the catalogue in one go: worldwide places, and extra shifts for the scout.
+# Not needed day to day (vercel.json runs the same jobs on a schedule); press the
+# button after the lists in data/ were rebuilt. Safe to repeat.
+name: Grow the catalogue (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      atlas_calls:
+        description: 'How many 5-minute shifts for places'
+        default: '10'
+      scout_calls:
+        description: 'How many 5-minute shifts for the scout'
+        default: '6'
+      photo_calls:
+        description: 'How many 5-minute shifts for missing photos'
+        default: '6'
+
+concurrency:
+  group: nova-grow
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  shifts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [atlas, scout, photos]
+    steps:
+      - name: Work through the shifts
+        env:
+          BASE_URL: ${{ vars.NOVA_BASE_URL || 'https://nova-phi-liart.vercel.app' }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          JOB: ${{ matrix.job }}
+          CALLS: ${{ matrix.job == 'atlas' && inputs.atlas_calls || matrix.job == 'scout' && inputs.scout_calls || inputs.photo_calls }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then echo "::error::CRON_SECRET secret is not set"; exit 1; fi
+          good=0
+          for i in $(seq 1 "$CALLS"); do
+            code=$(curl -s -m 320 -H "Authorization: Bearer $CRON_SECRET" -o body.json -w '%{http_code}' "$BASE_URL/api/cron/$JOB" || true)
+            echo "$JOB $i: HTTP $code $(head -c 1500 body.json 2>/dev/null)"
+            if [ "$code" = "401" ] || [ "$code" = "403" ]; then echo "::error::the CRON_SECRET here and in Vercel differ"; exit 1; fi
+            if [ "$code" = "200" ]; then good=$((good + 1)); else sleep 10; fi
+            if grep -q '"resting":true' body.json 2>/dev/null; then echo "nothing left to do"; break; fi
+          done
+          [ "$good" -gt 0 ]

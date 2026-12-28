@@ -25,6 +25,8 @@ export class PinLoader {
   private worldLoad: Promise<void> | null = null;
   private merged: MapPin[] | null = null;
   count = 0;
+  /** Museums, castles, ski areas, cafés… — everything that isn't dated. */
+  places = 0;
   state: PinState = 'loading';
 
   pins(): MapPin[] {
@@ -52,11 +54,12 @@ export class PinLoader {
     for (let attempt = 0; ; attempt++) {
       try {
         const res = await fetch(apiUrl('/api/map'));
-        const data = res.ok ? ((await res.json()) as { pins?: unknown; count?: number }) : null;
+        const data = res.ok ? ((await res.json()) as { pins?: unknown; count?: number; places?: number }) : null;
         const pins = decodePins(data?.pins);
         if (pins.length === 0) throw new Error('empty');
         this.world = pins;
         this.count = data?.count ?? pins.length;
+        this.places = data?.places ?? 0;
         this.state = 'ready';
         this.changed();
         return;

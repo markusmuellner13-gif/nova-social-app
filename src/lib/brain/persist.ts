@@ -25,7 +25,7 @@ import { curate } from './curator';
 import { sourceOf } from './features';
 
 /** Places change slowly; a restaurant is still there next week. */
-const PLACE_TTL_DAYS = 21;
+const PLACE_TTL_DAYS = 45;
 const EVENT_TTL_DAYS = 3;
 
 export interface PersistResult {

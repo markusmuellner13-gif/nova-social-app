@@ -11,6 +11,7 @@ import { coarse } from '@/lib/liveLocation';
 import { postTitle } from '@/lib/postTitle';
 import { useApp } from '@/context/AppContext';
 import { useLanguage } from '@/context/LanguageContext';
+import { aerialOf, photoOf } from '@/lib/postPhoto';
 import PostImage, { coverBackground } from './PostImage';
 import CityExplorer from './CityExplorer';
 import { NAV_CLEARANCE } from './BottomNav';
@@ -409,8 +410,8 @@ function ActivityCard({ post, index, copy }: {
           blurred fill for photos outside the card's aspect range, and paints the
           designed cover underneath until the photo actually arrives. */}
       <div className="relative" style={{ height: 180 }}>
-        {post.image ? (
-          <PostImage src={post.image} alt={title} priority={index < 2} />
+        {photoOf(post) ? (
+          <PostImage src={post.image} fallback={aerialOf(post)} alt={title} priority={index < 2} />
         ) : (
           <div className="w-full h-full flex items-center justify-center"
             style={{ height: 180, background: coverBackground(post.id) }}>

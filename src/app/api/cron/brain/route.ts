@@ -8,6 +8,7 @@ import { assessQuality } from '@/lib/brain/quality';
 import { mergeDuplicates } from '@/lib/brain/curator';
 import { FEATURE_NAMES } from '@/lib/brain/features';
 import { topDestinations, gather } from '@/lib/brain/assistant';
+import { loadState } from '@/lib/scout/memory';
 import { skillReport } from '@/lib/brain/extractor';
 
 export const runtime = 'nodejs';
@@ -31,8 +32,14 @@ export const maxDuration = 60;
 // Runs on the same schedule as the warm cron. Auth: CRON_SECRET (or ADMIN_SECRET).
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** What Nova Scout has done and learned so far. */
+async function scoutReport() {
+  const s = await loadState();
+  return { ...s.totals, linkLessons: s.link.seen, topicLessons: s.topic.seen, senseLessons: s.sense.seen, countries: s.countries };
+}
+
 const KNOWN_SOURCES = [
-  'tm', 'eb', 'sg', 'osm', 'wiki', 'nova', 'ai', 'db', 'crawler',
+  'tm', 'eb', 'sg', 'osm', 'wiki', 'nova', 'ai', 'db', 'crawler', 'ef', 'scout', 'wd',
 ];
 
 // This route's own fail-closed check is now the shared one in src/lib/cronAuth.ts
@@ -110,6 +117,7 @@ export async function GET(req: NextRequest) {
     // feeds.
     extractor: await skillReport().catch(() => null),
     corpus,
+    scout: await scoutReport().catch(() => null),
     destinations: { tracked: destinations.length, warmed },
     generatedAt: new Date().toISOString(),
   });

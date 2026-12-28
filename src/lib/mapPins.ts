@@ -1,3 +1,4 @@
+import { isAdultOnly } from './adultOnly';
 import type { Category, Post } from '@/types';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -45,6 +46,7 @@ export function rowToTuple(r: PinRow, weight = 1): PinTuple | null {
   if (r.lat == null || r.lng == null || !Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return null;
   // 0,0 is what a source sends when it has no location, not a place.
   if (r.lat === 0 && r.lng === 0) return null;
+  if (isAdultOnly(r.title)) return null;
   return [
     r.id, r.category, round5(r.lat), round5(r.lng),
     (r.title ?? '').replace(/\s+/g, ' ').trim().slice(0, TITLE_MAX),

@@ -44,8 +44,8 @@ describe('upstreamPaused / pauseUpstream', () => {
   it('carries the reason and the cooldown into the log line', async () => {
     const u = name();
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    await pauseUpstream(u, 900, 'out of Anthropic credit');
-    expect(String(spy.mock.calls[0][0])).toMatch(/paused 900s — out of Anthropic credit/);
+    await pauseUpstream(u, 900, 'daily quota used up');
+    expect(String(spy.mock.calls[0][0])).toMatch(/paused 900s — daily quota used up/);
     spy.mockRestore();
   });
 
@@ -102,7 +102,7 @@ describe('logSourceError', () => {
   afterEach(() => { spy.mockRestore(); });
 
   it('stays quiet for third-party throttling the breakers already reported', () => {
-    for (const n of ['EventbriteThrottledError', 'OverpassThrottledError', 'ClaudeUnavailableError']) {
+    for (const n of ['EventbriteThrottledError', 'OverpassThrottledError']) {
       const err = new Error('throttled');
       err.name = n;
       logSourceError('[feed/x]', err);

@@ -26,8 +26,10 @@ const THIN_DESC = /^(join us|come along|more info|details? (to follow|tbc)|see w
 export function assessQuality(post: ApiPost): QualityBreakdown {
   const reasons: string[] = [];
   const caption = post.caption ?? '';
-  const title = caption.split('\n')[0] ?? '';
-  const body = caption.slice(title.length).trim();
+  // The listing's own name. Posts whose caption opens with a description used to
+  // have that whole sentence judged as if it were the headline.
+  const title = post.title || (caption.split('\n')[0] ?? '');
+  const body = caption.startsWith(title) ? caption.slice(title.length).trim() : caption;
 
   let score = 0;
 

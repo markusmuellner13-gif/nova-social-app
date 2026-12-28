@@ -15,6 +15,8 @@ export interface ApiPost {
     verified: boolean;
   };
   image: string;
+  /** Set when `image` shows the town the event is in, not the event itself. */
+  imageOf?: string;
   images?: string[]; // optional gallery (multiple real photos) for a carousel
   // The event/place's REAL published name. Render via `postTitle()` in
   // src/lib/postTitle.ts — never read this (or the caption) directly, or the
@@ -69,7 +71,7 @@ export function makeUser(name: string, domain?: string) {
     name,
     username: slug,
     avatar: domain ? logoUrl(domain) : fallbackAvatar(name),
-    bio: `Official Nova partner — ${name}`,
+    bio: `Events and places from ${name}`,
     followers: 0,
     following: 0,
     posts: 0,
