@@ -361,10 +361,10 @@ export async function sampleEventsWorldwide(limit = 1000): Promise<ApiPost[]> {
 }
 
 // ── Size ─────────────────────────────────────────────────────────────────────
-// The free database plan holds 500 MB. At about 1.4 KB per row with its indexes
-// this many rows stay comfortably inside it; the jobs that ADD things stop here
+// The free database plan holds 500 MB. At about 1.5 KB per row with its indexes
+// (measured during the first fill; older rows are fatter) this many rows stay comfortably inside it; the jobs that ADD things stop here
 // and carry on once expired events have made room.
-export const ROW_LIMIT = 230_000;
+export const ROW_LIMIT = 210_000;
 
 /** How many rows there are, roughly (the planner's estimate). Null if unknown. */
 export async function countRows(onlyPlaces = false): Promise<number | null> {
@@ -376,6 +376,35 @@ export async function countRows(onlyPlaces = false): Promise<number | null> {
     const { count, error } = await q.abortSignal(AbortSignal.timeout(8_000));
     return error ? null : count;
   } catch { return null; }
+}
+
+/**
+ * Go over stored rows of one source, in id order from where the last call
+ * stopped, and delete the ones `isBad` picks out. `next` is '' at the end.
+ */
+export async function dropStored(
+  idPrefix: string, source: string, after: string,
+  isBad: (r: { title: string | null; event_date_raw: string | null }) => boolean, pages = 12,
+): Promise<{ dropped: number; next: string }> {
+  let dropped = 0, next = after || idPrefix;
+  if (!writeClient) return { dropped, next: after };
+  for (let i = 0; i < pages; i++) {
+    const { data, error } = await writeClient
+      .from('events').select('id, title, event_date_raw')
+      .gt('id', next).lt('id', idPrefix.replace(/(.)_$/, (_, c: string) => String.fromCharCode(c.charCodeAt(0) + 1))).eq('source', source)
+      .order('id', { ascending: true }).limit(1000).abortSignal(AbortSignal.timeout(8_000));
+    if (error) break;
+    const rows = (data ?? []) as { id: string; title: string | null; event_date_raw: string | null }[];
+    const bad = rows.filter(isBad).map(r => r.id);
+    for (let j = 0; j < bad.length; j += 100) {
+      const { error: failed } = await writeClient.from('events').delete().in('id', bad.slice(j, j + 100)).abortSignal(AbortSignal.timeout(8_000));
+      if (failed) return { dropped, next: after };
+      dropped += Math.min(100, bad.length - j);
+    }
+    if (rows.length < 1000) return { dropped, next: '' };
+    next = rows[rows.length - 1].id;
+  }
+  return { dropped, next };
 }
 
 /** Listings whose category their ticket platform stated — lessons for the scout. */
@@ -490,7 +519,7 @@ export async function readBarePlaces(afterId: string, limit: number): Promise<Ap
   if (!writeClient) return [];
   const { data, error } = await writeClient
     .from('events').select('raw')
-    .gt('id', afterId || 'osm_').lt('id', 'osm`').eq('image', '').gt('expires_at', new Date().toISOString())
+    .gt('id', afterId || 'osm_').lt('id', 'osn').eq('image', '').gt('expires_at', new Date().toISOString())
     .order('id', { ascending: true }).limit(limit)
     .abortSignal(AbortSignal.timeout(8_000));
   if (error) throw new Error(`[eventsDb/bare] ${error.message || 'query failed'}`);

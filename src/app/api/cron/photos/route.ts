@@ -12,6 +12,6 @@ export async function GET(request: NextRequest) {
   if (!isCronRequest(request)) return NextResponse.json({ ok: false, error: 'unauthorized' }, { status: 401 });
   if (!dbWriteEnabled) return NextResponse.json({ ok: false, note: 'DB writes disabled' });
   const report = await huntPhotos(270_000);
-  if (!report.resting) console.log(`[photos] ${report.looked} places, ${report.found} photos found, ${report.errors} errors`);
+  if (!report.resting) console.log(`[photos] ${report.looked} places, ${report.found} photos found, ${report.errors} errors${report.lastError ? ` (${report.lastError})` : ''}`);
   return NextResponse.json({ ok: true, ...report });
 }

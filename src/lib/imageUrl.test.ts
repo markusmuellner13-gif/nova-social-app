@@ -56,9 +56,9 @@ describe('upgradeImageUrl — Wikimedia', () => {
     const orig = 'https://upload.wikimedia.org/wikipedia/commons/d/dd/F.JPG';
     expect(upgradeImageUrl(orig)).toBe(orig);
   });
-  it('raises the Special:FilePath width used by OSM wikimedia_commons tags', () => {
+  it('asks Special:FilePath for the size Commons keeps ready, as used by OSM wikimedia_commons tags', () => {
     expect(upgradeImageUrl('https://commons.wikimedia.org/wiki/Special:FilePath/F.JPG?width=900'))
-      .toContain('width=1600');
+      .toContain('width=1280');
   });
 });
 

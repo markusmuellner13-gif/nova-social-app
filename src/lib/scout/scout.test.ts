@@ -5,7 +5,7 @@ import { isNotAnEvent, isOnlyDayWords, TopicModel } from './topic';
 import { readEventBlocks, readIcs } from './readEvents';
 import { parseRobots } from './web';
 import { remember, shardOf, SHARDS } from './memory';
-import { dropSharedPictures, guessRate, priority } from './run';
+import { dropRoutine, dropSharedPictures, guessRate, priority } from './run';
 import { scoutTowns } from './towns';
 
 const today = '2026-12-28';
@@ -47,8 +47,17 @@ describe('reading a page', () => {
 });
 
 describe('what is not an event', () => {
-  it.each(['Restmüll', 'Gemeinderatssitzung', 'Alle anzeigen', 'Wybierz kategorię', '[email protected]', 'Vast inloopspreekuur', 'Brielle - Thoelaverweg 1, Jumbo', 'Special Events'])('%s', t => expect(isNotAnEvent(t)).toBe(true));
-  it.each(['Christmas market', 'Jazz im Schlosspark', 'Fête de la musique'])('%s is one', t => expect(isNotAnEvent(t)).toBe(false));
+  it.each(['Restmüll', 'Gemeinderatssitzung', 'Alle anzeigen', 'Wybierz kategorię', '[email protected]', 'Vast inloopspreekuur', 'Brielle - Thoelaverweg 1, Jumbo', 'Special Events', 'Papier', 'Sklo', 'avvisi', 'Gennaio 2027', 'november január', 'Dança', 'Saúde e bem-estar', "Mayor's Court", 'Veranstaltungskalender', 'Prerušenie distribúcie elektriny'])('%s', t => expect(isNotAnEvent(t)).toBe(true));
+  it.each(['Christmas market', 'Jazz im Schlosspark', 'Fête de la musique', 'Tennis court opening party', 'Biathlon World Cup 2027 - Einzel Frauen', 'Dança Contemporânea', 'Mayfest', 'Tombola letteraria', 'Parkrun Pruszków', 'Maibaumaufstellen'])('%s is one', t => expect(isNotAnEvent(t)).toBe(false));
+  it('an old year in the title gives an old article away', () => {
+    expect(isNotAnEvent('Stavanie mája 2023', '2027-04-30')).toBe(true);
+    expect(isNotAnEvent('Silvester 2026', '2027-01-01')).toBe(false);
+    expect(isNotAnEvent('Obecné dni 2027', '2027-06-22')).toBe(false);
+  });
+  it('one bare word on many days is routine', () => {
+    const e = (name: string) => ({ name, startDate: '2027-01-01', url: '' }) as never;
+    expect(dropRoutine([e('Glas'), e('Glas'), e('Stadtfest'), e('Yoga im Park'), e('Yoga im Park')]).map(x => x.name)).toEqual(['Stadtfest', 'Yoga im Park', 'Yoga im Park']);
+  });
   it('a weekday is no title', () => expect(isOnlyDayWords('Samstag')).toBe(true));
 });
 

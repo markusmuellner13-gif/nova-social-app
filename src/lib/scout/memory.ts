@@ -36,11 +36,13 @@ export interface ScoutState {
   countries: Record<string, [number, number]>;
   totals: Totals;
   shard: number;
+  /** Where re-reading its own entries left off. */
+  recheck: string;
 }
 
 interface StoredState {
   link: StoredModel; topic: Record<string, StoredModel>; sense: StoredModel;
-  countries: Record<string, [number, number]>; totals: Totals; shard: number;
+  countries: Record<string, [number, number]>; totals: Totals; shard: number; recheck?: string;
 }
 
 export async function loadState(): Promise<ScoutState> {
@@ -52,13 +54,14 @@ export async function loadState(): Promise<ScoutState> {
     countries: raw?.countries ?? {},
     totals: { visits: 0, productive: 0, events: 0, written: 0, runs: 0, ...raw?.totals },
     shard: Number.isInteger(raw?.shard) ? raw!.shard % SHARDS : 0,
+    recheck: raw?.recheck ?? '',
   };
 }
 
 export async function saveState(s: ScoutState): Promise<void> {
   await cacheSet(STATE_KEY, {
     link: s.link.toJSON(), topic: s.topic.toJSON(), sense: s.sense.toJSON(),
-    countries: s.countries, totals: s.totals, shard: s.shard,
+    countries: s.countries, totals: s.totals, shard: s.shard, recheck: s.recheck,
   } satisfies StoredState, TTL_S);
 }
 
