@@ -525,7 +525,7 @@ export default function WorldMap({ onPostOpen, focus, onNavigate }: Props) {
                   <div className="w-16 h-16 rounded-xl overflow-hidden flex-shrink-0 flex items-center justify-center text-2xl"
                     style={{ background: coverBackground(title) }}>
                     {selected.post.image
-                      ? <img src={postImageUrl(selected.post.image, 256)} alt="" className="w-full h-full object-cover" />
+                      ? <img key={selected.post.image} src={postImageUrl(selected.post.image, 256)} alt="" className="w-full h-full object-cover" onError={e => { e.currentTarget.style.visibility = 'hidden'; }} />
                       : CATEGORY_EMOJI[selected.pin.category] ?? '📍'}
                   </div>
                   <div className="flex-1 min-w-0">

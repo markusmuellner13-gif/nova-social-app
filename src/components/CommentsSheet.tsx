@@ -113,7 +113,7 @@ export default function CommentsSheet({ post, onClose }: Props) {
         {/* Post mini-header */}
         <div className="flex items-center gap-3 px-4 py-3" style={{ borderBottom: '1px solid #1a1a24' }}>
           <div className="w-12 h-12 rounded-xl overflow-hidden flex-shrink-0" style={{ background: coverBackground(post.id) }}>
-            {post.image && <img src={postImageUrl(post.image, 480)} alt="" className="w-full h-full object-cover" loading="lazy" />}
+            {post.image && <img src={postImageUrl(post.image, 480)} alt="" className="w-full h-full object-cover" loading="lazy" onError={e => { e.currentTarget.style.visibility = 'hidden'; }} />}
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-xs font-semibold text-white truncate">@{post.user.username}</p>
