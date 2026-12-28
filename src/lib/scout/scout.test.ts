@@ -47,8 +47,11 @@ describe('reading a page', () => {
 });
 
 describe('what is not an event', () => {
-  it.each(['Restmüll', 'Gemeinderatssitzung', 'Alle anzeigen', 'Wybierz kategorię', '[email protected]', 'Vast inloopspreekuur', 'Brielle - Thoelaverweg 1, Jumbo', 'Special Events', 'Papier', 'Sklo', 'avvisi', 'Gennaio 2027', 'november január', 'Dança', 'Saúde e bem-estar', "Mayor's Court", 'Veranstaltungskalender', 'Prerušenie distribúcie elektriny'])('%s', t => expect(isNotAnEvent(t)).toBe(true));
-  it.each(['Christmas market', 'Jazz im Schlosspark', 'Fête de la musique', 'Tennis court opening party', 'Biathlon World Cup 2027 - Einzel Frauen', 'Dança Contemporânea', 'Mayfest', 'Tombola letteraria', 'Parkrun Pruszków', 'Maibaumaufstellen'])('%s is one', t => expect(isNotAnEvent(t)).toBe(false));
+  it.each(['Restmüll', 'Gemeinderatssitzung', 'Alle anzeigen', 'Wybierz kategorię', '[email protected]', 'Vast inloopspreekuur', 'Brielle - Thoelaverweg 1, Jumbo', 'Special Events', 'Papier', 'Sklo', 'avvisi', 'Gennaio 2027', 'november január', 'Dança', 'Saúde e bem-estar', "Mayor's Court", 'Veranstaltungskalender', 'Prerušenie distribúcie elektriny',
+    '3 eventos 3', '0 wydarzenia, 1', 'Просмотров: 3981', '23 декабря — День Дальней авиации ВВС России', '6 genmercoledì', 'El municipio', 'vietor', 'Kulturní dům OBSAZENO', 'HORARIO BIBLIOTECA MUNICIPAL',
+    'Maakuntahallituksen kokous', '2026. -i képviselő-testületi ülés', 'Nessun Evento in Programma', 'Good Friday (Holiday)', 'Closed to the Public - Year-end', 'ŠTRVTOK / CSÜTÖRTÖK', 'Altöl-Annahme', 'Kliknij, aby przejść wydarzeń z dnia Sty 7'])('%s', t => expect(isNotAnEvent(t)).toBe(true));
+  it.each(['Christmas market', 'Jazz im Schlosspark', 'Fête de la musique', 'Tennis court opening party', 'Biathlon World Cup 2027 - Einzel Frauen', 'Dança Contemporânea', 'Mayfest', 'Tombola letteraria', 'Parkrun Pruszków', 'Maibaumaufstellen',
+    '3 Tenors in Concert', 'Hasičský ples', '11.1. Bingo', '1. Abendveranstaltung des LCC', 'Kolmen kopla tanssit', 'Wochenmarkt Sulzburg', '5 минут до Нового года — концерт'])('%s is one', t => expect(isNotAnEvent(t)).toBe(false));
   it('an old year in the title gives an old article away', () => {
     expect(isNotAnEvent('Stavanie mája 2023', '2027-04-30')).toBe(true);
     expect(isNotAnEvent('Silvester 2026', '2027-01-01')).toBe(false);

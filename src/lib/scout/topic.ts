@@ -70,9 +70,22 @@ const JUST_A_DAY = /^(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonn
 // What a calendar calls its sections. Alone they are a filter button, not a title.
 const SECTION = /^(?:saude(?: e bem[- ]estar)?|danca|desporto|esportes?|empregabilidade|cultura|educacao|formacao|musica|teatro|exposicoes|exposiciones|deportes?|juventud|infantil|salud|cultura y ocio|sport|sports|musik|music|musique|kultur|culture|theater|theatre|kunst|art|arts|film|bildung|education|gesundheit|health|familie|family|kinder|kids|jugend|youth|senioren|seniors|loisirs|spectacles?|expositions?|concerts?|konzerte?|ausstellungen|exhibitions?|markte|markets|festivals?|feste|hudba|divadlo|vystavy|sluzby|kultura|edukacja|muzyka|teatr|musica e spettacolo|spettacoli|mostre|sagre|cinema e teatro|community|workshops?|kurse|courses?|sonstiges|other|andere|altro|autres?|happy new year!?|merry christmas!?|season'?s greetings!?)$/;
 
+// What a page prints around its events: how many there are, how often it was read,
+// that there are none, that the hall is taken, and what the weather does.
+const PAGE_FURNITURE = new RegExp([
+  String.raw`^\d+ (?:eventos?|events?|eventi|evenements?|wydarze\p{L}*|veranstaltung(?:en)?|termine?|akci|akce)(?![\p{L}])`,
+  String.raw`^(?:просмотр|kliknij|czytaj dalej|nessun evento|keine (?:veranstaltung|termine)|kein termin|no (?:upcoming )?events|sin eventos|brak wydarzen|zadne akce|closed to the public|events for$)`,
+  String.raw`^(?:el municipio|oficina casa consistorial|acontecendo|kategorien?|nabidka|vietor|oblacno|slnecno|st(?:v|r)(?:r|v)tok|csutortok)(?: / \p{L}+)?$`,
+  String.raw`\(holiday\)$|(?:^|[^\p{L}])(?:obsazeno|horario|kokous|ules|alimi|ihalesi|tafelausgabe|altol|entsorgung)(?![\p{L}])`,
+  // "23 декабря — День ...": the calendar of state days, not something to go to.
+  String.raw`^\d{1,2} (?:янв|фев|мар|апр|мая|июн|июл|авг|сен|окт|ноя|дек)\p{L}* [—–-] `,
+  // "6 genmercoledì": a date whose words ran together.
+  String.raw`^\d{1,2} \p{L}{3}(?:lunedi|martedi|mercoledi|giovedi|venerdi|sabato|domenica)$`,
+].join('|'), 'u');
+
 export function isNotAnEvent(title: string, date = ''): boolean {
   const t = fold(title).trim();
-  if (SECTION.test(t)) return true;
+  if (SECTION.test(t) || PAGE_FURNITURE.test(t)) return true;
   // "Maypole 2023" next to a date in 2027: an old article, and the date is not its own.
   const years = (t.match(/(?<!\d)20[0-4]\d(?!\d)/g) ?? []).map(Number);
   if (date && years.length && Math.max(...years) < Number(date.slice(0, 4)) - (date.slice(5, 7) <= '02' ? 1 : 0)) return true;
