@@ -13,7 +13,7 @@ import { cacheGet, cacheSet } from '@/lib/serverCache';
 import { fold } from '@/lib/scout/dates';
 
 const CURSOR_KEY = 'nova:photos:cursor:v1';
-const PARALLEL = 4;
+const PARALLEL = 3;
 const PAGE = 100;
 const RADIUS_M = 250;
 const REST_MS = 14 * 24 * 60 * 60 * 1000;
@@ -37,10 +37,24 @@ export function namesThePlace(file: string, title: string, city = ''): boolean {
   return own.every(w => name.has(w));
 }
 
+let quietUntil = 0;
+
+/** Commons rations how fast one address may ask. When it says so: wait, ask again. */
 async function commonsNearby(lat: number, lng: number): Promise<string[]> {
+  for (let attempt = 0; ; attempt++) {
+    const wait = quietUntil - Date.now();
+    if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    try { return await askCommons(lat, lng); } catch (err) {
+      if (attempt >= 2) throw err;
+      quietUntil = Date.now() + 3_000 * (attempt + 1);
+    }
+  }
+}
+
+async function askCommons(lat: number, lng: number): Promise<string[]> {
   const q = new URLSearchParams({
     action: 'query', list: 'geosearch', gscoord: `${lat}|${lng}`, gsradius: String(RADIUS_M),
-    gslimit: '200', gsnamespace: '6', format: 'json', maxlag: '5',
+    gslimit: '200', gsnamespace: '6', format: 'json',
   });
   const res = await fetch(`https://commons.wikimedia.org/w/api.php?${q}`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8_000) });
   if (!res.ok) throw new Error(`commons ${res.status}`);
@@ -49,7 +63,7 @@ async function commonsNearby(lat: number, lng: number): Promise<string[]> {
   return (data.query?.geosearch ?? []).map(g => g.title.replace(/^File:/, ''));
 }
 
-export interface PhotoReport { looked: number; found: number; fromCommons: number; fromSites: number; at: string; resting?: boolean; errors: number }
+export interface PhotoReport { looked: number; found: number; fromCommons: number; fromSites: number; at: string; resting?: boolean; errors: number; lastError?: string }
 
 export async function huntPhotos(budgetMs: number): Promise<PhotoReport> {
   const end = Date.now() + budgetMs;
@@ -60,7 +74,7 @@ export async function huntPhotos(budgetMs: number): Promise<PhotoReport> {
     report.at = '';
   }
   let doneAt: number | undefined;
-  while (Date.now() < end - 15_000 && report.errors < 12) {
+  while (Date.now() < end - 15_000 && report.errors < 30) {
     const places = await readBarePlaces(report.at, PAGE);
     if (places.length === 0) { doneAt = Date.now(); break; }
     const queue = [...places];
@@ -74,7 +88,7 @@ export async function huntPhotos(budgetMs: number): Promise<PhotoReport> {
           const file = (await commonsNearby(at.lat, at.lng))
             .find(f => isPhotoFile(f) && namesThePlace(f, post.title ?? '', at.name.split(',').pop()));
           if (file) { image = commonsPhoto(file); report.fromCommons++; }
-        } catch { report.errors++; }
+        } catch (err) { report.errors++; report.lastError = err instanceof Error ? err.message : 'failed'; }
         if (!image && post.eventUrl && /^https?:/.test(post.eventUrl) && !isDirectoryUrl(post.eventUrl)) {
           image = (await fetchSitePhoto(post.eventUrl, 4_000).catch(() => null)) ?? '';
           if (image) report.fromSites++;

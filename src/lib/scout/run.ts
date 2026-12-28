@@ -12,11 +12,11 @@ import { toApiPost, type CrawledEvent } from '@/lib/sources/webCrawler';
 import { validateBatch } from '@/lib/eventValidation';
 import { curate } from '@/lib/brain/curator';
 import type { Town } from '@/lib/brain/towns';
-import { postToRow, readTopicExamples, upsertEvents } from '@/lib/eventsDb';
+import { dropStored, postToRow, readTopicExamples, upsertEvents } from '@/lib/eventsDb';
 import { commonsPhoto, townPhotos } from '@/lib/atlas/wikidata';
 import { features } from './model';
 import { hours, loadShard, loadState, remember, saveShard, saveState, shardOf, SHARDS, takeShards, type Shard } from './memory';
-import { soundsLikeNoEvent, TOPICS, type TopicModel } from './topic';
+import { isNotAnEvent, soundsLikeNoEvent, TOPICS, type TopicModel } from './topic';
 import { scoutTowns, type ScoutTown } from './towns';
 import { visitSite, type VisitResult } from './visit';
 
@@ -56,6 +56,13 @@ export function dropSharedPictures(events: CrawledEvent[]): CrawledEvent[] {
   return events.map(e => (e.image && titles.get(e.image)!.size > 1 ? { ...e, image: undefined } : e));
 }
 
+/** One bare word on many days is a service ("Papier", "avvisi"), not a programme. */
+export function dropRoutine(events: CrawledEvent[]): CrawledEvent[] {
+  const times = new Map<string, number>();
+  for (const e of events) times.set(e.name, (times.get(e.name) ?? 0) + 1);
+  return events.filter(e => /\s/.test(e.name.trim()) || times.get(e.name) === 1);
+}
+
 async function addPosters(events: CrawledEvent[], source: string): Promise<void> {
   const need = events.filter(e => !e.image && e.url && e.url !== source).slice(0, POSTER_LOOKUPS);
   await Promise.all(need.map(async e => { e.image = (await fetchOgImage(e.url, 3_500)) ?? undefined; }));
@@ -80,6 +87,8 @@ function toPosts(events: CrawledEvent[], town: ScoutTown, source: string, topic:
 export interface ScoutReport {
   visited: number; reachable: number; productive: number; events: number; written: number;
   lessons: number; topicLessons: number; withPhoto: number; due: number; sites: number; shards: number[];
+  /** Entries from earlier runs that it now knows are no events. */
+  takenBack: number;
   examples: string[]; totals: Record<string, number>;
 }
 
@@ -116,7 +125,7 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
     .sort((a, b) => b.p - a.p);
 
   const report: ScoutReport = {
-    visited: 0, reachable: 0, productive: 0, events: 0, written: 0, lessons: 0, topicLessons, withPhoto: 0,
+    visited: 0, reachable: 0, productive: 0, events: 0, written: 0, lessons: 0, topicLessons, withPhoto: 0, takenBack: 0,
     due: queue.length, sites: towns.length, shards: shardIds, examples: [], totals: {},
   };
 
@@ -146,7 +155,8 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
       if (r.reachable) report.reachable++;
       report.lessons += r.lessons;
       for (const t of r.rejected) state.sense.train(features(t), false);
-      const events = r.events.filter(e => !soundsLikeNoEvent(state.sense, e.name)).slice(0, MAX_EVENTS_PER_SITE);
+      const events = dropRoutine(r.events)
+        .filter(e => !isNotAnEvent(e.name, e.startDate) && !soundsLikeNoEvent(state.sense, e.name)).slice(0, MAX_EVENTS_PER_SITE);
       if (r.published > 0) for (const e of events.slice(0, 5)) state.sense.train(features(e.name), true);
 
       shard[town.website] = remember(shard[town.website], { source: r.source, events: events.length, reachable: r.reachable }, now);
@@ -168,6 +178,12 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
   }));
   await storing;
   if (found.length) await store(found).catch(() => {});
+
+  // ── Second thoughts ───────────────────────────────────────────────────────
+  // Read again, with what it knows now, some of what it stored earlier.
+  const again = await dropStored('nova_', 'scout', state.recheck, r =>
+    isNotAnEvent(r.title ?? '', r.event_date_raw ?? '') || soundsLikeNoEvent(state.sense, r.title ?? '')).catch(() => null);
+  if (again) { state.recheck = again.next; report.takenBack = again.dropped; }
 
   // ── Remembering ───────────────────────────────────────────────────────────
   const t = state.totals;

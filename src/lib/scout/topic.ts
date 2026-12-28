@@ -12,12 +12,14 @@ const NOT_AN_EVENT = new RegExp([
   // rubbish and services
   'mull(?:abfuhr|tonne|sack|kalender)?\\b', 'restmull', 'sperrmull', 'altpapier', 'altstoff', 'gelbe[rn]? sack', 'biotonne', 'bioabfall', 'biomull', 'abfuhr', 'abfall', 'problemstoff', 'papiertonne', 'grunschnitt', 'altglas', 'hausabfall',
   'waste collection', 'trash', 'garbage', 'recycling (?:pick|coll|day)', 'raccolta (?:rifiuti|differenziata)', 'dechet', 'ordures', 'encombrants', 'afval', 'odpad', 'hulladek', 'rauchfang', 'kehrtermin', 'wasserzahler', 'zahlerables', 'odber odpadu', 'svoz', 'odbior', 'oud papier', 'inzameling',
+  'papier$', '^sklo$', 'plasty', 'komunal\\b', 'kovove obaly', 'separovan', 'triedeny', '^zber\\b', 'vyvoz', 'residuos', 'basura', 'recogida', 'lixo\\b', 'coleta seletiva', 'avfall', '\\bsopor', 'affald', 'wertstoff', 'raccolta', 'bulk pick', 'brush pick', 'leaf collection',
   // government
+  '\\bcourt$', 'municipal court', 'tribunal', 'strategic plan', 'budget',
   // A carnival "Prunksitzung" is a party; every other Sitzung is a meeting.
   '(?<!prunk|faschings?|fasching|karnevals?|karneval|kappen|narren|fremden|kostum|damen|weiber|kinder|herren|gala)sitzung', 'hauptversammlung', 'generalversammlung', 'mitgliederversammlung', 'assemblee generale', 'abstimmung', 'wahlgang', 'wahlen\\b', 'elezion', 'voting', 'verkiezing', 'wybory', 'zasedani', 'valna hromada', 'gemeindeversammlung', 'assemblee communale', 'raadsvergadering', 'council$', 'council (?:work|session|retreat|agenda)', 'gemeinderat', 'gemeindevorstand', 'stadtrat', 'ausschuss', 'burgerversammlung', 'kundmachung', 'verordnung', 'bekanntmachung', 'ausschreibung', 'council meeting', 'city council', 'town council', 'board of', 'board meeting', 'committee', 'commission meeting', 'planning (?:board|commission)', 'zoning', 'public hearing', 'work session', 'consiglio comunale', 'conseil municipal', 'pleno (?:ordinario|municipal|extraordinario)', 'gemeenteraad', 'zastupitelstv', 'sesja rady', 'onkormanyzat', 'kommunestyre', 'fullmaktige',
   'wahltag', 'volksbegehren', 'election day', 'primary election', 'early voting',
   // offices, doctors, appointments
-  'sprechstunde', 'spreekuur', 'consulenza', 'permanence', 'dyzur', 'sprechtag', 'amtstag', 'amtsstunden', 'burgerservice', 'parteienverkehr', 'offnungszeit', 'geschlossen', 'office closed', 'offices closed', 'city hall closed', 'closed for', 'holiday closure', 'notdienst', 'arztedienst', 'bereitschaft', 'apotheke', 'mutterberatung', 'rechtsberatung', 'steuerberatung', 'bauverhandlung', 'bausprechtag', 'blutspend', 'blood drive', 'donazione sangue', 'don du sang', 'zahnarzt', 'tierarzt', 'schutzimpf', 'impfaktion', 'impftermin', 'vaccination', 'ordination',
+  'sprechstunde', 'spreekuur', 'consulenza', 'permanence', 'guardia medica', 'continuita assistenziale', 'farmacia', 'pharmacie de garde', 'prerusenie', 'vypadok', 'elektrin', 'wylacz', 'prad[u]? ', 'przerw[ay]', 'dyzur', 'sprechtag', 'amtstag', 'amtsstunden', 'burgerservice', 'parteienverkehr', 'offnungszeit', 'geschlossen', 'office closed', 'offices closed', 'city hall closed', 'closed for', 'holiday closure', 'notdienst', 'arztedienst', 'bereitschaft', 'apotheke', 'mutterberatung', 'rechtsberatung', 'steuerberatung', 'bauverhandlung', 'bausprechtag', 'blutspend', 'blood drive', 'donazione sangue', 'don du sang', 'zahnarzt', 'tierarzt', 'schutzimpf', 'impfaktion', 'impftermin', 'vaccination', 'ordination',
   // church routine, school terms, funerals
   'begrabnis', 'verabschiedung', 'trauerfeier', 'funeral', 'schulbeginn', 'schulferien', 'weihnachtsferien', 'semesterferien', 'no school', 'schulfrei', 'weiterbildungstag', 'spring break', 'winter break',
   // deadlines and notices
@@ -28,6 +30,7 @@ const NOT_AN_EVENT = new RegExp([
   'gem2go', 'gemdat', 'psc fachmesse', 'stadtetag', 'kommunalmesse',
   // site furniture
   'alle anzeigen', 'show all', 'wybierz', 'vyberte', 'seleccion[ae] ', 'selectionne[rz]', 'kies een', 'select (?:a|an|your) ', 'choose (?:a|an|your) ',
+  'veranstaltungskalender', 'terminkalender', '^avvisi', '^uvod', '^home$', 'homepage', 'startseite',
   'cookie', 'datenschutz', 'impressum', 'newsletter', 'read more', 'mehr erfahren', 'weiterlesen', 'aushang', 'protokoll', 'fotogaler', 'photo gallery', 'pocasi', 'aktualit', 'wetter$', 'webcam', 'sirenentest', 'kontejner', 'candidature', 'consultation',
 ].map(w => `\\b(?:\\p{L}*)${w}`).join('|'), 'u');
 
@@ -45,7 +48,18 @@ for (const locale of ['en', 'de', 'it', 'fr', 'es', 'pt', 'nl', 'pl', 'cs', 'sk'
 }
 for (const w of ['oggi', 'domani', 'heute', 'morgen', 'dnes', 'zitra', 'hoy', 'manana', 'demain', 'dzis', 'jutro', 'vandaag', 'today', 'tomorrow', 'idag', 'danas', 'ma']) DAY_WORDS.add(w);
 
-/** Is there anything here besides the name of a day and a number? */
+// …and every month: "Gennaio 2027" is a heading.
+for (const locale of ['en', 'de', 'it', 'fr', 'es', 'pt', 'nl', 'pl', 'cs', 'sk', 'sl', 'hr', 'hu', 'ro', 'sv', 'nb', 'da', 'fi', 'et', 'lv', 'lt', 'tr', 'el', 'bg', 'ru', 'uk', 'sr', 'ca', 'eu', 'is']) {
+  for (const opts of [{ month: 'long' }, { month: 'short' }, { month: 'long', day: 'numeric' }] as const) {
+    const f = new Intl.DateTimeFormat(locale, { ...opts, timeZone: 'UTC' });
+    for (let m = 0; m < 12; m++) {
+      const part = f.formatToParts(new Date(Date.UTC(2026, m, 1))).find(p => p.type === 'month');
+      if (part) DAY_WORDS.add(fold(part.value).replace(/\.$/, ''));
+    }
+  }
+}
+
+/** Is there anything here besides names of days and months, and numbers? */
 export function isOnlyDayWords(text: string): boolean {
   return fold(text).split(/[^\p{L}]+/u).filter(Boolean).every(w => DAY_WORDS.has(w));
 }
@@ -53,8 +67,15 @@ export function isOnlyDayWords(text: string): boolean {
 // Names of plain days. As a title they mean "there is nothing on, it's a holiday".
 const JUST_A_DAY = /^(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|monday|tuesday|wednesday|thursday|friday|saturday|sunday|neujahr|neujahrstag|silvester|weihnachten|christtag|stefanitag|heilige drei konige|karfreitag|ostersonntag|ostermontag|christi himmelfahrt|pfingstmontag|pfingstsonntag|fronleichnam|staatsfeiertag|nationalfeiertag|allerheiligen|mariae? (?:himmelfahrt|empfangnis)|new year'?s day|memorial day|labor day|thanksgiving(?: day)?|christmas(?: day| eve)?|presidents'? day|veterans day|columbus day|martin luther king.{0,12}|juneteenth|capodanno|ferragosto|natale|epifania|pasqua|noel|jour de l'an|heute|morgen|today|tomorrow|termine?|events?|veranstaltung(?:en)?|kalender|calendar|details?|kalendar(?: akci)?|calendario|agenda|eventi|akce|actualites|notizie|news|aktuelles|novinky|kontakt|contact|contatti|anschrift|adresse|address|gemeindeamt|amtszeiten|offnungszeiten|opening hours|weitere termine|nachste termine|alle termine|upcoming events|special events|community events|all events|cine|cinema|kino|bio|next events|datum|date|uhrzeit|zeit|time|ort|wo|wann|beginn|start|ende|end|mehr|more|info|alle|all|ganztagig|all day)$/;
 
-export function isNotAnEvent(title: string): boolean {
+// What a calendar calls its sections. Alone they are a filter button, not a title.
+const SECTION = /^(?:saude(?: e bem[- ]estar)?|danca|desporto|esportes?|empregabilidade|cultura|educacao|formacao|musica|teatro|exposicoes|exposiciones|deportes?|juventud|infantil|salud|cultura y ocio|sport|sports|musik|music|musique|kultur|culture|theater|theatre|kunst|art|arts|film|bildung|education|gesundheit|health|familie|family|kinder|kids|jugend|youth|senioren|seniors|loisirs|spectacles?|expositions?|concerts?|konzerte?|ausstellungen|exhibitions?|markte|markets|festivals?|feste|hudba|divadlo|vystavy|sluzby|kultura|edukacja|muzyka|teatr|musica e spettacolo|spettacoli|mostre|sagre|cinema e teatro|community|workshops?|kurse|courses?|sonstiges|other|andere|altro|autres?|happy new year!?|merry christmas!?|season'?s greetings!?)$/;
+
+export function isNotAnEvent(title: string, date = ''): boolean {
   const t = fold(title).trim();
+  if (SECTION.test(t)) return true;
+  // "Maypole 2023" next to a date in 2027: an old article, and the date is not its own.
+  const years = (t.match(/(?<!\d)20[0-4]\d(?!\d)/g) ?? []).map(Number);
+  if (date && years.length && Math.max(...years) < Number(date.slice(0, 4)) - (date.slice(5, 7) <= '02' ? 1 : 0)) return true;
   return JUST_A_DAY.test(t) || ADDRESS.test(t) || isOnlyDayWords(t) || NOT_AN_EVENT.test(t) || NOT_AN_EVENT_WORD.test(t);
 }
 
