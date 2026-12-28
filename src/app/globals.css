@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800;900&display=swap');
 @import "tailwindcss";
 
 @theme inline {
@@ -14,6 +13,43 @@
   --color-teal: #06d6a0;
   --font-sans: 'Poppins', sans-serif;
 }
+
+/* ── Bottom bar geometry ──────────────────────────────────────────────────────
+   Where the tab bar sits on every screen. The labels sit directly on
+   --nova-nav-pad, so that value IS their distance from the edge of the glass.
+
+   The inset, from the most to the least reliable source: Capacitor writes
+   --safe-area-inset-bottom on Android, env() covers Safari / home-screen apps /
+   Chrome, and 0 everywhere else.
+
+   iPhone: the home indicator is a 5pt pill that ends 13pt off the edge, but the
+   inset reports 34pt. Label glyphs start ~4px above their box, so 10px puts the
+   text just clear of the pill instead of floating 20px above it. */
+:root {
+  --nova-inset-b: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --nova-nav-pad: max(calc(var(--nova-inset-b) - 24px), 2px);
+  --nova-bar-h: 49px;
+  /* Set by useDeviceFrame: how far the viewport stops short of the glass. */
+  --nova-vgap: 0px;
+}
+/* Android's bar is real buttons (48px) or a gesture handle (~16-24px): stay
+   clear of the icons themselves, take back only the empty margin above them. */
+html[data-os='android'] {
+  --nova-nav-pad: max(calc(var(--nova-inset-b) - 10px), 2px);
+}
+/* A phone held sideways has ~390px of height — every pixel goes to content. */
+@media (orientation: landscape) and (max-height: 500px) {
+  :root { --nova-bar-h: 45px; }
+}
+/* Tablets: a thumb-sized bar looks lost on a big screen. */
+@media (min-width: 700px) and (min-height: 600px) {
+  :root { --nova-bar-h: 54px; }
+}
+
+.app-frame { bottom: calc(-1 * var(--nova-vgap)) !important; }
+/* The transform makes the frame the containing block for every fixed overlay
+   inside it (nav, sheets, maps), so all of them reach the real bottom too. */
+html[data-vgap] .app-frame { transform: translateZ(0); }
 
 * {
   box-sizing: border-box;
@@ -72,23 +108,22 @@ body {
 
 /* Glass morphism */
 .glass {
-  background: rgba(28, 24, 40, 0.88);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  /* Opaque. These headers sit above the scrolling area, not over it, so the blur
+     had nothing to show and still cost a GPU pass. The colour is what the old
+     88% tint looked like on the app's background. */
+  background: #1a1624;
 }
 
 .glass-nav {
-  background: rgba(15, 13, 20, 0.96);
-  backdrop-filter: blur(28px);
-  -webkit-backdrop-filter: blur(28px);
+  /* Opaque, no backdrop blur: at 96% opacity the blur was invisible, yet the
+     GPU re-blurred the feed underneath on every scrolled frame. */
+  background: #0f0d14;
   border-top: 1px solid rgba(255,255,255,0.06);
 }
 
 /* Glass card */
 .glass-card {
   background: rgba(255,255,255,0.04);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255,255,255,0.06);
 }
 

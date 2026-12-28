@@ -109,7 +109,7 @@ export default function InviteSheet({ post, onClose }: Props) {
         initial={{ y: '100%' }} animate={{ y: 0 }} exit={{ y: '100%' }}
         transition={{ type: 'spring', damping: 30, stiffness: 320 }}
         className="fixed bottom-0 left-0 right-0 z-50 rounded-t-3xl px-5 pt-4"
-        style={{ background: '#15151f', border: '1px solid #2a2a38', paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 24px)' }}
+        style={{ background: '#15151f', border: '1px solid #2a2a38', paddingBottom: 'calc(var(--nova-inset-b) + 24px)' }}
       >
         {/* Drag handle */}
         <div className="w-10 h-1 rounded-full mx-auto mb-4" style={{ background: '#3a3a4a' }} />

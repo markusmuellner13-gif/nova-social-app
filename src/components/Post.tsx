@@ -389,7 +389,7 @@ export default function Post({ post, showHint = false }: Props) {
           {isEventPost && goingCount > 0 && (
             <div
               className="absolute bottom-3 left-3 flex items-center gap-1.5 px-2.5 py-1 rounded-full pointer-events-none"
-              style={{ background: 'rgba(0,0,0,0.72)', backdropFilter: 'blur(8px)', border: '1px solid rgba(34,197,94,0.3)' }}
+              style={{ background: 'rgba(0,0,0,0.72)', border: '1px solid rgba(34,197,94,0.3)' }}
             >
               <CheckCircle2 size={12} fill="#22c55e" style={{ color: '#22c55e' }} />
               <span className="text-xs font-bold" style={{ color: '#4ade80' }}>{formatCount(goingCount)} going</span>
@@ -402,7 +402,7 @@ export default function Post({ post, showHint = false }: Props) {
                 transition={{ delay: 2, duration: 0.4 }}
                 onAnimationComplete={() => { setTimeout(() => setHintDismissed(true), 3000); }}
                 className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full text-xs font-semibold pointer-events-none"
-                style={{ background: 'rgba(0,0,0,0.7)', color: 'white', backdropFilter: 'blur(8px)', whiteSpace: 'nowrap' }}>
+                style={{ background: 'rgba(0,0,0,0.7)', color: 'white', whiteSpace: 'nowrap' }}>
                 {t.common.hintDoubleTap}
               </motion.div>
             )}
@@ -577,7 +577,7 @@ export default function Post({ post, showHint = false }: Props) {
         {showComments && (
           <>
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-              className="fixed inset-0 z-30" style={{ background: 'rgba(0,0,0,0.5)' }}
+              className="fixed inset-0 z-[45]" style={{ background: 'rgba(0,0,0,0.5)' }}
               onClick={() => setShowComments(false)} />
             <CommentsSheet post={post} onClose={() => setShowComments(false)} />
           </>

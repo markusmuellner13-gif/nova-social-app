@@ -21,6 +21,13 @@ import { sameCityish } from '@/lib/cityMatch';
 /** A town's own core, from where the user stands. Baden's centre to its edge
  *  is ~4 km; Bad Vöslau's centre, the nearest other town, is 4.6 km away. */
 export const TOWN_CORE_KM = 4.5;
+/**
+ * A village alone has a handful of posts, so "here" is the village AND the
+ * villages around it: Semmering takes in Spital, Breitenstein, Schottwien,
+ * Reichenau and Mürzzuschlag — the same day out, the same ski passes. The own
+ * village still leads (ownVillageFirst).
+ */
+export const VILLAGE_BUNDLE_KM = 12;
 /** The geocoder hands metros 22 km and towns 16 km (see useLocation). */
 const METRO_LOCAL_KM_MIN = 20;
 
@@ -30,6 +37,7 @@ export interface UserPlace {
   lng: number;
   /** The geocoder's local ring; ≥ 20 means a metro. */
   localKm?: number;
+  kind?: 'metro' | 'town' | 'village';
 }
 
 export function isMetro(user: Pick<UserPlace, 'localKm'>): boolean {
@@ -37,14 +45,15 @@ export function isMetro(user: Pick<UserPlace, 'localKm'>): boolean {
 }
 
 /** Radius that holds the user's own town, and nothing much beyond it. */
-export function cityCoreKm(user: Pick<UserPlace, 'localKm'>): number {
+export function cityCoreKm(user: Pick<UserPlace, 'localKm' | 'kind'>): number {
+  if (user.kind === 'village') return VILLAGE_BUNDLE_KM;
   return isMetro(user) ? (user.localKm as number) : TOWN_CORE_KM;
 }
 
 /** Radius to ASK the server for while filling the own-town phase. A little wider
  *  than the core so a venue on the edge isn't cut off; the classifier below
  *  draws the exact line. Whole km — the API parses an integer. */
-export function cityFetchRadiusKm(user: Pick<UserPlace, 'localKm'>): number {
+export function cityFetchRadiusKm(user: Pick<UserPlace, 'localKm' | 'kind'>): number {
   return Math.ceil(cityCoreKm(user) + 1.5);
 }
 
@@ -115,9 +124,11 @@ type Placeable = Pick<Post, 'distanceKm' | 'location'> & { id?: string };
 export function isInUserCity(post: Placeable, user: UserPlace): boolean {
   const pinOnly = PIN_IS_TRUTH.test(post.id ?? '');
   const town = pinOnly ? null : townOfLabel(post.location?.name);
+  const d = distanceFrom(post, user);
+  // In a village the neighbours ARE part of "here": the pin decides alone.
+  if (user.kind === 'village' && d !== null) return d <= VILLAGE_BUNDLE_KM;
   // The post names another town → it's that town's, whatever its pin says.
   if (town && user.city && !sameCityish(town, user.city)) return false;
-  const d = distanceFrom(post, user);
   if (d !== null) return d <= cityCoreKm(user);
   // No usable pin: trust a label that names the user's town; otherwise we can't
   // place it, and the honest default is "not provably here".
@@ -135,6 +146,8 @@ export function relabelInTown<T extends Placeable>(post: T, user: UserPlace | nu
   const name = post.location?.name;
   const town = townOfLabel(name);
   if (!name || !town || sameCityish(town, user.city)) return post;
+  // A bundled neighbour keeps its own name — only the village itself relabels.
+  if (user.kind === 'village' && (distanceFrom(post, user) ?? Infinity) > TOWN_CORE_KM) return post;
   const i = name.lastIndexOf(town);
   if (i < 0) return post;
   return { ...post, location: { ...post.location, name: name.slice(0, i) + user.city + name.slice(i + town.length) } };
@@ -154,4 +167,13 @@ export function byDistance<T extends Pick<Post, 'distanceKm' | 'location'>>(post
     .map((p, i) => ({ p, i, d: distanceFrom(p, user) }))
     .sort((a, b) => (a.d ?? Infinity) - (b.d ?? Infinity) || a.i - b.i)
     .map(x => x.p);
+}
+
+/** Village bundles only: the user's own village before its neighbours, each
+ *  side keeping its ranked order. Anywhere else the list is returned as is. */
+export function ownVillageFirst<T extends Placeable>(posts: T[], user: UserPlace | null): T[] {
+  if (user?.kind !== 'village') return posts;
+  const own: T[] = [], around: T[] = [];
+  for (const p of posts) ((distanceFrom(p, user) ?? Infinity) <= TOWN_CORE_KM ? own : around).push(p);
+  return [...own, ...around];
 }

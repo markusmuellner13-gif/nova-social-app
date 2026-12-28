@@ -1,12 +1,13 @@
 // Decides what a new live GPS fix should change. Kept pure (no React, no
 // browser APIs) so the thresholds are unit-tested rather than eyeballed.
 //
-// Two separate costs are being balanced:
-//   • committing a position re-renders everything that reads the location and
-//     re-stamps every post's distance — cheap, but pointless for GPS jitter;
-//   • reverse-geocoding calls a free public service (Nominatim) whose usage
-//     policy is at most ~1 request/second and no bulk use — so it happens only
-//     after a real move, and never more than once a minute per device.
+// Three separate decisions, because they fail in different ways:
+//   • commit  — re-renders everything that reads the location and re-stamps
+//     every post's distance. Cheap, but pointless for GPS jitter.
+//   • geocode — what is this place called? Goes through our own cached
+//     /api/geocode, so it can be asked often enough to follow a train.
+//   • switch  — a new town reloads the whole feed. Right on arrival, wrong for
+//     every village the train passes while the user is reading.
 
 export interface LivePoint {
   lat: number;
@@ -14,20 +15,13 @@ export interface LivePoint {
   accuracy?: number;
 }
 
-export interface LiveDecision {
-  /** Update the app's position (distances, ranking, the live label). */
-  commit: boolean;
-  /** Also resolve the place name again (area / city may have changed). */
-  regeocode: boolean;
-}
-
 /** Ignore movement smaller than this — it's GPS noise, not the user walking. */
-export const COMMIT_MIN_M = 120;
-/** Re-resolve the area name after moving this far from the last lookup. */
-export const REGEOCODE_MIN_M = 500;
+export const COMMIT_MIN_M = 60;
+/** Re-resolve the place name after moving this far from the last lookup. */
+export const REGEOCODE_MIN_M = 300;
 /** …but never more often than this, however fast the user is travelling. */
-export const REGEOCODE_MIN_INTERVAL_MS = 60_000;
-/** A fix this vague says nothing about which street the user is on. */
+export const REGEOCODE_MIN_INTERVAL_MS = 15_000;
+/** A fix vaguer than this only counts if it proves a move bigger than its error. */
 export const MAX_USEFUL_ACCURACY_M = 2_000;
 
 const toRad = (d: number) => (d * Math.PI) / 180;
@@ -42,29 +36,54 @@ export function metresBetween(a: LivePoint, b: LivePoint): number {
   return R * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
 }
 
-export function decideLiveUpdate(
-  fix: LivePoint,
-  committed: LivePoint | null,
-  lastGeocode: { at: number; point: LivePoint } | null,
-  now: number,
-): LiveDecision {
-  if (!Number.isFinite(fix.lat) || !Number.isFinite(fix.lng)) return { commit: false, regeocode: false };
-  if (typeof fix.accuracy === 'number' && fix.accuracy > MAX_USEFUL_ACCURACY_M) {
-    return { commit: false, regeocode: false };
-  }
-
-  // A clearly sharper fix of the same spot is worth committing even without a
-  // move — the first fix after launch is often a coarse network guess.
-  const sharper = committed?.accuracy !== undefined && fix.accuracy !== undefined
+/** Should this fix become the app's position? */
+export function shouldCommit(fix: LivePoint, committed: LivePoint | null): boolean {
+  if (!Number.isFinite(fix.lat) || !Number.isFinite(fix.lng)) return false;
+  if (!committed) return true;   // a vague position beats none
+  const moved = metresBetween(committed, fix);
+  const acc = fix.accuracy ?? 0;
+  // iPhones with "Precise Location" off report kilometres of error. Such a fix
+  // can't place the user in a street, but Vienna → Semmering it can prove.
+  // These used to be dropped outright, so those users were never tracked.
+  if (acc > MAX_USEFUL_ACCURACY_M) return moved > acc * 1.5;
+  // A clearly sharper fix of the same spot is worth taking even without a move —
+  // the first fix after launch is often a coarse network guess.
+  const sharper = committed.accuracy !== undefined && fix.accuracy !== undefined
     && fix.accuracy < committed.accuracy * 0.5 && committed.accuracy - fix.accuracy > 50;
-  const moved = committed ? metresBetween(committed, fix) : Infinity;
-  const commit = moved >= COMMIT_MIN_M || sharper;
-  if (!commit) return { commit: false, regeocode: false };
+  return sharper || moved >= Math.max(COMMIT_MIN_M, Math.min(acc, 500));
+}
 
-  const sinceGeocode = lastGeocode ? metresBetween(lastGeocode.point, fix) : Infinity;
-  const regeocode = sinceGeocode >= REGEOCODE_MIN_M
-    && (!lastGeocode || now - lastGeocode.at >= REGEOCODE_MIN_INTERVAL_MS);
-  return { commit, regeocode };
+/**
+ * How long until the place name needs resolving again: 0 = now, null = not at
+ * all. Returning the WAIT matters: the old check just said "too soon", and if
+ * the user then stopped moving nothing ever asked again — the app stayed in the
+ * previous town for good.
+ */
+export function geocodeWaitMs(
+  at: LivePoint | null, last: { at: number; point: LivePoint } | null, now: number,
+): number | null {
+  if (!at) return null;
+  if (!last) return 0;
+  if (metresBetween(last.point, at) < REGEOCODE_MIN_M) return null;
+  return Math.max(0, REGEOCODE_MIN_INTERVAL_MS - (now - last.at));
+}
+
+/** Slower than this counts as being somewhere rather than passing through. */
+export const PASSING_SPEED_KMH = 35;
+/** In a new town this long → they are there, even in slow-and-go traffic. */
+export const SETTLED_MS = 60_000;
+/** Further than this from the town still on screen → it is plainly wrong. */
+export const STALE_CITY_KM = 12;
+
+/** The phone resolved to a different town. Switch the feed to it now? */
+export function shouldSwitchCity(o: {
+  /** Current speed, or null when unknown (e.g. just opened the app). */
+  speedKmh: number | null;
+  msInNewCity: number;
+  kmFromShownCity: number;
+}): boolean {
+  if (o.speedKmh === null || o.speedKmh < PASSING_SPEED_KMH) return true;
+  return o.msInNewCity >= SETTLED_MS || o.kmFromShownCity >= STALE_CITY_KM;
 }
 
 /** Rounded coordinate for effect dependencies: ~1.1 km at 2 decimals. */

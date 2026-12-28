@@ -91,7 +91,7 @@ export default function CookieConsent() {
       style={{
         position: 'fixed', left: 12, right: 12, zIndex: 9999,
         // Clear of the iPhone home indicator / Android gesture bar.
-        bottom: 'max(12px, calc(env(safe-area-inset-bottom, 0px) + 8px))',
+        bottom: 'max(12px, calc(var(--nova-inset-b) + 8px))',
         maxWidth: 560, margin: '0 auto',
         background: '#13131a', border: '1px solid #2a2a38', borderRadius: 18,
         padding: 18, boxShadow: '0 12px 40px rgba(0,0,0,0.6)',

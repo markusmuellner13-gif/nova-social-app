@@ -81,6 +81,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        {/* A <link>, not a CSS @import: an import is only discovered after the
+            stylesheet has downloaded, which added a round trip to first paint. */}
+        <link rel="stylesheet" precedence="default" href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800;900&display=swap" />
       </head>
       <body style={{ height: '100%', margin: 0, overflow: 'hidden' }}>
         <AppProvider>

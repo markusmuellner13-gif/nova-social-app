@@ -12,6 +12,7 @@ import { sameCityish } from './cityMatch';
 import type { ApiPost } from '@/lib/sources/shared';
 import { enforceRealImages } from '@/lib/sources/realImage';
 import { cleanTitle, titleFromCaption } from './postTitle';
+import type { Box, PinRow } from './mapPins';
 
 const url        = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
 const anonKey    = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
@@ -309,9 +310,8 @@ export async function queryEventsByCountry(opts: {
   return readPosts(data);
 }
 
-// A worldwide spread of live events for the globe view. Pulls the most popular
-// upcoming events across every city/category we've ingested, so the World Map
-// is covered with real pins instead of demo data. Public anon read (RLS).
+// A sample of live events from everywhere, for the brain's nightly check. Public
+// anon read (RLS). The globe has its own reader below.
 export async function sampleEventsWorldwide(limit = 1500): Promise<ApiPost[]> {
   if (!readClient) return [];
   const { data, error } = await readClient
@@ -324,6 +324,89 @@ export async function sampleEventsWorldwide(limit = 1500): Promise<ApiPost[]> {
   if (error) { console.error('[eventsDb/sample]', error.message); return []; }
   return readPosts(data)
     .filter(p => p && p.location && Number.isFinite(p.location.lat) && Number.isFinite(p.location.lng));
+}
+
+// ── Map pins ─────────────────────────────────────────────────────────────────
+// Only the handful of columns a pin needs, never `raw`: the full post is read
+// one at a time, when somebody taps a pin.
+const PIN_COLUMNS = 'id, category, lat, lng, title, event_date_raw';
+const PIN_PAGE = 1000;           // PostgREST's row cap per request
+const PIN_MAX_PAGES = 40;
+const PIN_PARALLEL = 4;          // the pool is shared with the feed and ingestion
+const PIN_TIMEOUT_MS = 6_000;
+
+/**
+ * Every live event on Earth, for the globe. This used to be "the 450 most
+ * popular", but `popularity` is 0 on every row, so it was an arbitrary 450 that
+ * left most of the world blank. Throws on a failed page: a globe quietly missing
+ * a third of its events must not be cached as if it were complete.
+ */
+export async function readAllEventPins(): Promise<PinRow[]> {
+  if (!readClient) return [];
+  const now = new Date().toISOString();
+  const { count, error } = await readClient
+    .from('events')
+    .select('id', { count: 'exact', head: true })
+    .eq('is_event', true).gt('expires_at', now).not('lat', 'is', null)
+    .abortSignal(AbortSignal.timeout(PIN_TIMEOUT_MS));
+  if (error) throw new Error(`[eventsDb/pins] ${error.message || 'count failed'}`);
+  const pages = Math.min(PIN_MAX_PAGES, Math.ceil((count ?? 0) / PIN_PAGE));
+  const out: PinRow[][] = new Array(pages);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(PIN_PARALLEL, pages) }, async () => {
+    while (next < pages) {
+      const page = next++;
+      const { data, error: pageError } = await readClient
+        .from('events')
+        .select(PIN_COLUMNS)
+        .eq('is_event', true).gt('expires_at', now).not('lat', 'is', null)
+        .order('id', { ascending: true })
+        .range(page * PIN_PAGE, page * PIN_PAGE + PIN_PAGE - 1)
+        .abortSignal(AbortSignal.timeout(PIN_TIMEOUT_MS));
+      if (pageError) throw new Error(`[eventsDb/pins] ${pageError.message || 'page failed'}`);
+      out[page] = (data ?? []) as PinRow[];
+    }
+  }));
+  return out.flat();
+}
+
+/** Everything inside a box: events first (soonest first), then places. */
+export async function readPinsInBox(box: Box, opts: { eventsOnly: boolean; limit: number }): Promise<PinRow[]> {
+  if (!readClient) return [];
+  const page = async (from: number) => {
+    let q = readClient
+      .from('events')
+      .select(PIN_COLUMNS)
+      .gt('expires_at', new Date().toISOString())
+      .gte('lat', box.south).lte('lat', box.north)
+      .gte('lng', box.west).lt('lng', box.east);
+    if (opts.eventsOnly) q = q.eq('is_event', true);
+    const { data, error } = await q
+      .order('is_event', { ascending: false })
+      .order('start_at', { ascending: true, nullsFirst: false })
+      .order('id', { ascending: true })
+      .range(from, from + PIN_PAGE - 1)
+      .abortSignal(AbortSignal.timeout(PIN_TIMEOUT_MS));
+    if (error) throw new Error(`[eventsDb/pinBox] ${error.message || 'query failed'}`);
+    return (data ?? []) as PinRow[];
+  };
+  const rows: PinRow[] = [];
+  for (let from = 0; from < opts.limit; from += PIN_PAGE) {
+    const got = await page(from);
+    rows.push(...got);
+    if (got.length < PIN_PAGE) break;
+  }
+  return rows;
+}
+
+/** One full, feed-ready post — what a tapped pin opens. */
+export async function readPostById(id: string): Promise<ApiPost | null> {
+  if (!readClient) return null;
+  const { data, error } = await readClient
+    .from('events').select('raw').eq('id', id).limit(1)
+    .abortSignal(AbortSignal.timeout(PIN_TIMEOUT_MS));
+  if (error) throw new Error(`[eventsDb/post] ${error.message || 'query failed'}`);
+  return readPosts(data)[0] ?? null;
 }
 
 // ── Housekeeping ─────────────────────────────────────────────────────────────

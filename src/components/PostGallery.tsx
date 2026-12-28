@@ -107,20 +107,20 @@ export default function PostGallery({ images, alt, onFirstLoaded, onAspect, onDo
       {slide > 0 && (
         <button type="button" aria-label="Previous photo" onClick={() => step(-1)}
           className="gallery-arrow absolute left-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nova-violet"
-          style={{ background: 'rgba(15,13,20,0.72)', backdropFilter: 'blur(8px)', border: '1px solid rgba(255,255,255,0.12)' }}>
+          style={{ background: 'rgba(15,13,20,0.72)', border: '1px solid rgba(255,255,255,0.12)' }}>
           <ChevronLeft size={20} className="text-white" />
         </button>
       )}
       {slide < count - 1 && (
         <button type="button" aria-label="Next photo" onClick={() => step(1)}
           className="gallery-arrow absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nova-violet"
-          style={{ background: 'rgba(15,13,20,0.72)', backdropFilter: 'blur(8px)', border: '1px solid rgba(255,255,255,0.12)' }}>
+          style={{ background: 'rgba(15,13,20,0.72)', border: '1px solid rgba(255,255,255,0.12)' }}>
           <ChevronRight size={20} className="text-white" />
         </button>
       )}
 
       <div className="absolute top-3 right-3 px-2 py-0.5 rounded-full text-xs font-semibold pointer-events-none"
-        style={{ background: 'rgba(0,0,0,0.6)', color: 'white', backdropFilter: 'blur(6px)' }}>
+        style={{ background: 'rgba(0,0,0,0.6)', color: 'white' }}>
         {slide + 1}/{count}
       </div>
 

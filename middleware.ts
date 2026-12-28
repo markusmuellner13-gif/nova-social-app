@@ -19,7 +19,7 @@ import { Redis } from '@upstash/redis';
 // hit from rotating provider IPs, so IP throttling would wrongly block them.
 // ─────────────────────────────────────────────────────────────────────────────
 
-type Tier = 'auth' | 'login' | 'ai' | 'feed' | 'write' | 'read' | 'asset';
+type Tier = 'auth' | 'login' | 'ai' | 'feed' | 'write' | 'read' | 'map' | 'asset';
 
 // Requests allowed per minute, per IP, per tier.
 const TIER_LIMITS: Record<Tier, number> = {
@@ -49,6 +49,10 @@ const TIER_LIMITS: Record<Tier, number> = {
   feed:  60,
   write: 15,   // /api/business/checkout, /api/account/*, /api/push/*, /api/brain/* — mutations
   read:  60,   // /api/geocode, /api/track, /api/sponsored — cheap
+  // /api/map — pin tiles while someone pans and zooms the map. Fixed tiles, the
+  // same for everyone and CDN-cached, but a few arrive per gesture: sharing the
+  // read tier would let map browsing block geocoding and location lookups.
+  map:   150,
   // /api/image-proxy serves the photos themselves: one feed screen is dozens of
   // requests and a scroll session is hundreds, all idempotent and served from the
   // CDN after the first hit. The read tier's 60/min would throttle a normal user's
@@ -75,6 +79,7 @@ function tierFor(pathname: string): Tier {
   if (pathname.startsWith('/api/auth')) return 'login';
   if (pathname.startsWith('/api/image-proxy')) return 'asset';
   if (pathname.startsWith('/api/feed')) return 'feed';
+  if (pathname.startsWith('/api/map')) return 'map';
   if (
     pathname.startsWith('/api/chat') ||
     pathname.startsWith('/api/events') ||
@@ -108,6 +113,7 @@ try {
       feed:  new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(TIER_LIMITS.feed,  '1 m'), prefix: '@nova/rl/feed',  analytics: false }),
       write: new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(TIER_LIMITS.write, '1 m'), prefix: '@nova/rl/write', analytics: false }),
       read:  new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(TIER_LIMITS.read,  '1 m'), prefix: '@nova/rl/read',  analytics: false }),
+      map:   new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(TIER_LIMITS.map,   '1 m'), prefix: '@nova/rl/map',   analytics: false }),
       asset: new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(TIER_LIMITS.asset, '1 m'), prefix: '@nova/rl/asset', analytics: false }),
     };
   }

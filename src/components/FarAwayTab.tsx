@@ -418,7 +418,7 @@ function ActivityCard({ post, index, copy }: {
           </div>
         )}
         <div className="absolute top-2 left-2 flex items-center gap-1 px-2 py-1 rounded-lg"
-          style={{ background: 'rgba(10,10,15,0.75)', backdropFilter: 'blur(6px)' }}>
+          style={{ background: 'rgba(10,10,15,0.75)' }}>
           <span style={{ fontSize: 11 }}>{badge.emoji}</span>
           <span className="text-[10px] font-bold" style={{ color: badge.tint }}>
             {kindLabel}
@@ -439,7 +439,6 @@ function ActivityCard({ post, index, copy }: {
             style={{
               width: 28, height: 28,
               background: saved ? 'rgba(139,92,246,0.9)' : 'rgba(10,10,15,0.75)',
-              backdropFilter: 'blur(6px)',
             }}>
             <Bookmark size={14} color="#fff" fill={saved ? '#fff' : 'transparent'} />
           </motion.button>

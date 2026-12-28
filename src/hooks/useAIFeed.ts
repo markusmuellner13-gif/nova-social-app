@@ -5,13 +5,15 @@ import { Post, LocationState } from '@/types';
 import { apiUrl } from '@/lib/apiBase';
 import { restampDistances, metresBetween, coarse, FEED_REFRESH_MOVE_M } from '@/lib/liveLocation';
 import { withoutEndedEvents } from '@/lib/brain/expiry';
-import { splitLocal, byDistance, cityFetchRadiusKm, isMetro, type UserPlace } from '@/lib/localFirst';
+import { splitLocal, byDistance, cityFetchRadiusKm, isMetro, ownVillageFirst, type UserPlace } from '@/lib/localFirst';
 import { rankPosts } from '@/lib/brain/client';
+import { isSnowSeason } from '@/lib/season';
+import { isManualLocation } from '@/lib/locationMode';
 
 // Cache settings — localStorage so reopening the app shows content instantly
 const EVENTS_TTL_MS    = 5  * 60 * 1000; // 5 min for events (change often)
 const SIGHTSEEING_TTL  = 30 * 60 * 1000; // 30 min for sightseeing (stable)
-const CACHE_PREFIX     = 'nova_feed_v5_';
+const CACHE_PREFIX     = 'nova_feed_v6_';
 
 // Radius tiers (km) — expand when current radius is exhausted; after the last
 // tier, widen the date window instead (next 60 days → next 180 days). The first
@@ -33,9 +35,22 @@ function localTier(loc: LocationState | null): number {
 // events, food, music, places, sightseeing, etc. — the endless doom-scroll.
 const BLEND_CATEGORIES = [
   'events', 'music', 'restaurants', 'art', 'food', 'sports', 'venues',
-  'lifestyle', 'community', 'sightseeing', 'hotels', 'fitness', 'rentals',
+  'lifestyle', 'community', 'sightseeing', 'outdoors', 'hotels', 'fitness', 'rentals',
   'shops', 'tech', 'fashion', 'travel', 'pets',
 ];
+// A village has no art scene or tech meetups to open with — it has a mountain,
+// a view and a place to eat. What it does have leads; the rest still follows.
+const VILLAGE_FIRST = ['events', 'sightseeing', 'outdoors', 'restaurants', 'community', 'hotels'];
+
+/** The Discover rotation for this place, at this time of year. */
+export function blendCategoriesFor(loc: Pick<LocationState, 'lat' | 'kind'> | null, now = new Date()): string[] {
+  const village = loc?.kind === 'village';
+  const order = village ? [...new Set([...VILLAGE_FIRST, ...BLEND_CATEGORIES])] : [...BLEND_CATEGORIES];
+  // Skiing, sledging and ice rinks: second in a village, a few cards in for a
+  // city, and not at all in summer.
+  if (isSnowSeason(loc?.lat, now)) order.splice(village ? 1 : 5, 0, 'snow');
+  return order;
+}
 // Pages per category per phase before it steps aside for the others. Deep enough
 // for a big city's catalogue; it only bounds a source that never says "no more".
 const BLEND_MAX_PAGES = 12;
@@ -75,12 +90,6 @@ function fetchWithTimeout(url: string): Promise<Response> {
 const STREAM_IDLE_MS = 20_000;
 
 interface CacheEntry { posts: Post[]; timestamp: number; page: number; radiusTier: number }
-
-/** True when the current city was hand-picked rather than resolved from GPS. */
-function isVisiting(): boolean {
-  if (typeof window === 'undefined') return false;
-  try { return window.localStorage.getItem('nova_location_manual') === '1'; } catch { return false; }
-}
 
 function cacheKey(city: string, category: string): string {
   return `${CACHE_PREFIX}${city.toLowerCase().replace(/\s+/g, '_')}_${category}`;
@@ -487,7 +496,7 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
     // A hand-picked city means the user is planning a visit, not standing in it.
     // The server ranks notable-over-near for those, so "where to eat in
     // Barcelona" stops answering with the nearest McDonald's.
-    if (isVisiting()) p.set('visiting', '1');
+    if (isManualLocation()) p.set('visiting', '1');
     // The endless Discover stream asks for whatever is ready now (see the
     // quick note in the feed route) rather than waiting on the slowest source.
     if (quick) p.set('quick', '1');
@@ -558,13 +567,15 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
   // looking finished when it isn't.
   function userPlace(loc: LocationState | null): UserPlace | null {
     if (!loc?.city || !Number.isFinite(loc.lat) || !Number.isFinite(loc.lng)) return null;
-    return { city: loc.city, lat: loc.lat, lng: loc.lng, localKm: loc.localKm };
+    return { city: loc.city, lat: loc.lat, lng: loc.lng, localKm: loc.localKm, kind: loc.kind };
   }
 
   function nearbyRings(loc: LocationState | null): number[] {
     // A metro's own ring (22 km) already IS its city phase; a town widens from
     // its geocoder ring (16 km) — the band where its neighbours live.
-    return isMetro({ localKm: loc?.localKm }) ? [45, 100, 200] : [localTier(loc), 45, 100, 200];
+    if (isMetro({ localKm: loc?.localKm })) return [45, 100, 200];
+    // A village's bundle already reaches ~12 km, so its first ring is wider.
+    return [loc?.kind === 'village' ? 25 : localTier(loc), 45, 100, 200];
   }
 
   function blendRadius(loc: LocationState | null): number {
@@ -588,12 +599,13 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
   /** The next category with something left in this phase, rotating. */
   function nextBlendCategory(advance: boolean, skip = 0): string | null {
     let seen = 0;
-    for (let k = 0; k < BLEND_CATEGORIES.length; k++) {
-      const i = (rotRef.current + k) % BLEND_CATEGORIES.length;
-      const c = BLEND_CATEGORIES[i];
+    const cats = blendCategoriesFor(locationRef.current);
+    for (let k = 0; k < cats.length; k++) {
+      const i = (rotRef.current + k) % cats.length;
+      const c = cats[i];
       if (catDoneRef.current.has(c)) continue;
       if (seen++ < skip) continue;
-      if (advance) rotRef.current = (i + 1) % BLEND_CATEGORIES.length;
+      if (advance) rotRef.current = (i + 1) % cats.length;
       return c;
     }
     return null;
@@ -694,7 +706,7 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
           // Nova Brain ranks each page ONCE, as it arrives, and it is appended
           // in that order. Re-ranking the whole list on every new page (what
           // the feed used to do) moved cards the user was already looking at.
-          added += appendBlend(rankPosts(local, loc?.localKm ?? 20), city);
+          added += appendBlend(ownVillageFirst(rankPosts(local, loc?.localKm ?? 20), user), city);
         } else {
           // Own-town posts were already shown in the city phase; a ring page
           // only contributes the towns around it.

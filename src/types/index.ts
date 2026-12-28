@@ -29,7 +29,8 @@ export type Category =
   | 'restaurants'
   | 'hotels'
   | 'rentals'
-  | 'outdoors';
+  | 'outdoors'
+  | 'snow';
 
 export interface PostLocation {
   name: string;
@@ -106,6 +107,7 @@ export interface UserPreferences {
   hotels: number;
   rentals: number;
   outdoors: number;
+  snow: number;
 }
 
 export interface NovaNotification {
@@ -151,6 +153,9 @@ export interface LocationState {
   // How far (km) counts as "local" for this place — adapts to whether the
   // resolved place is a metropolis or a small town/district. Worldwide-safe.
   localKm?: number;
+  // Metropolis, town or village (src/lib/placeKind.ts). A village bundles its
+  // neighbouring villages into "here" so there is something to show.
+  kind?: 'metro' | 'town' | 'village';
   // The neighbourhood / suburb the user is standing in right now ("Neubau",
   // "Kreuzberg", "Shibuya"). Only set from a real reverse geocode of a GPS fix.
   area?: string;

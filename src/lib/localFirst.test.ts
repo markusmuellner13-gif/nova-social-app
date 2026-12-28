@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  townOfLabel, isInUserCity, splitLocal, byDistance, cityCoreKm, cityFetchRadiusKm, isMetro, TOWN_CORE_KM,
+  townOfLabel, isInUserCity, splitLocal, byDistance, cityCoreKm, cityFetchRadiusKm, isMetro, TOWN_CORE_KM, relabelInTown, ownVillageFirst,
 } from './localFirst';
 
 // The user standing in Baden bei Wien (a town: the geocoder gives it 16 km).
@@ -135,5 +135,25 @@ describe('splitLocal / byDistance', () => {
       at('y, Bad Vöslau', 47.97, 16.22, 4.6),
     ];
     expect(byDistance(posts, BADEN).map(p => p.location.name)).toEqual(['y, Bad Vöslau', 'x, Mödling', 'far']);
+  });
+});
+
+describe('a village bundles its neighbours — Semmering', () => {
+  const SEMMERING = { city: 'Semmering', lat: 47.6345, lng: 15.8296, localKm: 16, kind: 'village' as const };
+  const reichenau = { id: 'ef_1', ...at('Schloss, Reichenau an der Rax', 47.69, 15.84, 6.4) };
+  const own = { id: 'osm_1', ...at('Zauberberg, Semmering', 47.63, 15.83, 0.5) };
+
+  it('counts neighbouring villages as here, but not the next city', () => {
+    expect(isInUserCity(reichenau, SEMMERING)).toBe(true);
+    expect(isInUserCity(at('Casino, Baden', 48.0, 16.23, 50), SEMMERING)).toBe(false);
+    expect(cityFetchRadiusKm(SEMMERING)).toBe(14);
+  });
+  it('leads with the village itself', () => {
+    expect(ownVillageFirst([reichenau, own], SEMMERING)).toEqual([own, reichenau]);
+    expect(ownVillageFirst([reichenau, own], BADEN)).toEqual([reichenau, own]);
+  });
+  it('never renames a neighbour\'s place to the user\'s village', () => {
+    const p = { id: 'osm_2', ...at('Hotel Post, Payerbach', 47.69, 15.86, 7) };
+    expect(relabelInTown(p, SEMMERING)).toBe(p);
   });
 });

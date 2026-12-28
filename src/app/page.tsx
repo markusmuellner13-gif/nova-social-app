@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useEffect, useRef, startTransition, type ReactNode } from 'react';
+import { memo, useState, useCallback, useEffect, useMemo, useRef, startTransition, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import SplashScreen from '@/components/SplashScreen';
 import BottomNav, { Tab } from '@/components/BottomNav';
@@ -24,9 +24,20 @@ import ErrorBoundary from '@/components/ErrorBoundary';
 import NativeShell from '@/components/NativeShell';
 import Onboarding from '@/components/Onboarding';
 import { useLocation } from '@/hooks/useLocation';
+import { useDeviceFrame } from '@/hooks/useDeviceFrame';
 import { initNotifications, subscribeToPush, setAppBadge, clearAppBadge, dismissActiveNotifications } from '@/lib/notifications';
 import { getTopCategories } from '@/lib/aiEngine';
 import { LocationState, Post } from '@/types';
+
+// All opened tabs stay mounted, so without this every tab switch and every sheet
+// that opens re-rendered all six of them. Each still updates itself through the
+// app context when its own data changes.
+const Feed = memo(FeedTab);
+const Explore = memo(SearchTab);
+const FarAway = memo(FarAwayTab);
+const Groups = memo(GroupsTab);
+const Chat = memo(ChatTab);
+const Profile = memo(ProfileTab);
 
 const ALL_TABS: Tab[] = ['feed', 'explore', 'faraway', 'groups', 'chat', 'profile'];
 // Tabs worth loading before they're asked for: both open on a network fetch
@@ -56,6 +67,7 @@ function AppShell() {
   const [showLocationPrompt, setShowLocationPrompt]  = useState(false);
   const [showNotifications,  setShowNotifications]   = useState(false);
 
+  useDeviceFrame();
   const { location, permission, requestLocation, setManualLocation } = useLocation();
   const handleSplashComplete = useCallback(() => setSplashDone(true), []);
 
@@ -120,13 +132,14 @@ function AppShell() {
   }, [user?.id]);
 
   // Mirror the useLocation state (device GPS *and* hand-picked cities) into the
-  // global context. Depends ONLY on `location` — not on `setLocation`, whose
+  // global context. The hook hands out a new object only when something really
+  // changed (position, town, area, live flag). Depends ONLY on `location` — not on `setLocation`, whose
   // identity changes every render and would otherwise re-fire this effect and
   // re-push a stale GPS city over a city the user just picked by hand.
   useEffect(() => {
     if (location && location.enabled) setLocation(location);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location?.city, location?.lat, location?.lng]);
+  }, [location]);
 
   // Show location prompt once after onboarding
   useEffect(() => {
@@ -193,7 +206,22 @@ function AppShell() {
     setActiveTab(tab);
     setMountedTabs(prev => (prev.has(tab) ? prev : new Set(prev).add(tab)));
   }, []);
-  const handleTabChange = openTab;
+  // Tapping the tab you are on takes you back to its top.
+  const activeTabRef = useRef(activeTab);
+  useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
+  const handleTabChange = useCallback((tab: Tab) => {
+    if (tab === activeTabRef.current) {
+      document.querySelector('.tab-layer-active .tab-content')?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    openTab(tab);
+  }, [openTab]);
+  const openers = useMemo(() => ({
+    location: () => setShowLocationPrompt(true),
+    city: () => setShowCityExplorer(true),
+    notifications: () => setShowNotifications(true),
+    auth: () => setShowAuth(true),
+  }), []);
 
   const appVisible = state.hasOnboarded;
   useEffect(() => {
@@ -255,12 +283,12 @@ function AppShell() {
   if (!state.hasOnboarded) return <>{<Onboarding onRequestLocation={requestLocation} locationGranted={permission === 'granted'} />}{splash}</>;
 
   const tabProps: Record<Tab, () => ReactNode> = {
-    feed:    () => <FeedTab onOpenLocationPrompt={() => setShowLocationPrompt(true)} onOpenCityExplorer={() => setShowCityExplorer(true)} onOpenNotifications={() => setShowNotifications(true)} locationLoading={permission === 'loading'} />,
-    explore: () => <SearchTab />,
-    faraway: () => <FarAwayTab />,
-    groups:  () => <GroupsTab onOpenAuth={() => setShowAuth(true)} />,
-    chat:    () => <ChatTab location={state.location} />,
-    profile: () => <ProfileTab onOpenAuth={() => setShowAuth(true)} />,
+    feed:    () => <Feed onOpenLocationPrompt={openers.location} onOpenCityExplorer={openers.city} onOpenNotifications={openers.notifications} locationLoading={permission === 'loading'} />,
+    explore: () => <Explore />,
+    faraway: () => <FarAway />,
+    groups:  () => <Groups onOpenAuth={openers.auth} />,
+    chat:    () => <Chat location={state.location} />,
+    profile: () => <Profile onOpenAuth={openers.auth} />,
   };
 
   return (
@@ -328,6 +356,8 @@ function AppShell() {
             currentCity={state.location?.city ?? ''}
             onSelectCity={handleManualCity}
             onClose={() => setShowCityExplorer(false)}
+            onUseMyLocation={requestLocation}
+            following={location?.live === true}
           />
         )}
       </AnimatePresence>

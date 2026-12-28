@@ -101,12 +101,12 @@ export default function PostViewer({ posts, startId, title, onClose }: Props) {
             <ChevronLeft size={24} className="text-white" />
           </button>
           <h2 className="text-base font-bold text-white truncate">{title}</h2>
-          <span className="text-xs ml-1" style={{ color: '#888899' }}>{posts.length}</span>
+          <span className="text-xs ml-1" style={{ color: '#888899' }}>{posts.length > 1 ? posts.length : ''}</span>
         </header>
 
         <div className="flex-1 overflow-y-auto" style={{ overscrollBehavior: 'contain' }}>
           {ordered.map(p => <Post key={p.id} post={p} />)}
-          <div style={{ height: 'calc(env(safe-area-inset-bottom, 0px) + 24px)' }} />
+          <div style={{ height: 'calc(var(--nova-inset-b) + 24px)' }} />
         </div>
       </motion.div>
     </motion.div>

@@ -3,7 +3,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { LocationState } from '@/types';
 import { getPosition, watchPosition, geolocationAvailable, ensureLocationPermission, checkLocationPermission, type GeoWatch } from '@/lib/geolocate';
-import { decideLiveUpdate, type LivePoint } from '@/lib/liveLocation';
+import { geocodeWaitMs, metresBetween, shouldCommit, shouldSwitchCity, type LivePoint } from '@/lib/liveLocation';
+import { clearManual, gpsWorkedBefore, isManualLocation, manualPickLapsed, markManual, noteGpsWorks } from '@/lib/locationMode';
+import { lookupPlace } from '@/lib/lookupPlace';
+import type { ResolvedPlace } from '@/lib/placeKind';
 import { isNative } from '@/lib/native';
 
 type PermissionStatus = 'loading' | 'granted' | 'denied' | 'prompt';
@@ -11,151 +14,52 @@ type PermissionStatus = 'loading' | 'granted' | 'denied' | 'prompt';
 interface UseLocationReturn {
   location: LocationState | null;
   permission: PermissionStatus;
-  requestLocation: () => Promise<void>;
+  /** Follow the device. Resolves false when no position could be obtained. */
+  requestLocation: () => Promise<boolean>;
   setLocationEnabled: (enabled: boolean) => void;
   setManualLocation: (loc: LocationState) => void;
 }
 
-interface GeoResult { city: string; country: string; countryCode: string; district?: string; localKm?: number; area?: string }
+const STORAGE_KEY = 'nova_location_v1';
+/** Away at least this long → the next fix is an arrival, not a drive-by. */
+const AWAY_MS = 60_000;
+/** While a new town waits to be confirmed, look again this often. */
+const PENDING_CHECK_MS = 10_000;
+const RETRY_MIN_MS = 10_000;
+const RETRY_MAX_MS = 120_000;
 
-// How far counts as "local". A metropolis (resolved as a proper city) spans more
-// ground, so its local ring is wider; a town/village uses a tighter, district-
-// sized ring that still pulls in its neighbouring villages but stops short of a
-// separate big city next door. Worldwide-safe — driven by the admin level the
-// geocoder resolved, not a hard-coded place list.
-const METRO_LOCAL_KM = 22;
-const TOWN_LOCAL_KM  = 16;
-
-async function geocodeNominatim(lat: number, lng: number): Promise<GeoResult | null> {
-  try {
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`,
-      {
-        headers: {
-          'Accept-Language': 'en-US,en;q=0.9',
-          'User-Agent': 'Nova-App/2.0',
-        },
-        signal: AbortSignal.timeout(6000),
-      }
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    const addr = data.address ?? {};
-    // A proper city resolves wider local ring; a town/village uses the tight
-    // district-sized ring.
-    const isMetro = Boolean(addr.city);
-    const city =
-      addr.city ||
-      addr.town ||
-      addr.village ||
-      addr.municipality ||
-      addr.county ||
-      addr.state ||
-      '';
-    if (!city) return null;
-    // The admin district the place sits in — universal across countries:
-    // county (UK/US/IE), Landkreis/Bezirk (DE/AT via state_district/county),
-    // arrondissement/département (FR), provincia (IT/ES) all map to these.
-    const district =
-      addr.county ||
-      addr.state_district ||
-      addr.city_district ||
-      addr.district ||
-      addr.region ||
-      '';
-    // The neighbourhood the fix is actually in — what the live label shows.
-    const area =
-      addr.suburb ||
-      addr.neighbourhood ||
-      addr.quarter ||
-      addr.city_district ||
-      addr.borough ||
-      '';
-    return {
-      city,
-      country: addr.country || 'Unknown',
-      countryCode: (addr.country_code ?? '').toUpperCase(),
-      district: district && district !== city ? district : undefined,
-      localKm: isMetro ? METRO_LOCAL_KM : TOWN_LOCAL_KM,
-      area: area && area !== city ? area : undefined,
-    };
-  } catch { return null; }
-}
-
-// Free, no key, CORS-enabled — reliable fallback when Nominatim rate-limits
-async function geocodeBigDataCloud(lat: number, lng: number): Promise<GeoResult | null> {
-  try {
-    const res = await fetch(
-      `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=en`,
-      { signal: AbortSignal.timeout(6000) }
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    const city = data.city || data.locality || data.principalSubdivision || '';
-    if (!city) return null;
-    const isMetro = Boolean(data.city);
-    const district =
-      data.localityInfo?.administrative?.find(
-        (a: { adminLevel?: number; name?: string }) => a.adminLevel === 6
-      )?.name ||
-      data.principalSubdivision ||
-      '';
-    const area = data.city && data.locality && data.locality !== city ? data.locality : '';
-    return {
-      city,
-      country: data.countryName || 'Unknown',
-      countryCode: (data.countryCode ?? '').toUpperCase(),
-      district: district && district !== city ? district : undefined,
-      localKm: isMetro ? METRO_LOCAL_KM : TOWN_LOCAL_KM,
-      area: area || undefined,
-    };
-  } catch { return null; }
-}
-
-async function reverseGeocode(lat: number, lng: number): Promise<GeoResult> {
-  const nom = await geocodeNominatim(lat, lng);
-  if (nom) return nom;
-  const bdc = await geocodeBigDataCloud(lat, lng);
-  if (bdc) return bdc;
-  // 'Unknown City' is an internal failure sentinel, never a real place — it
-  // must not be stored as the user's city (a truthy string makes `hasCity`
-  // checks think we know where they are, so the app would show a permanent
-  // "No content found near Unknown City" instead of retrying or asking).
-  return { city: 'Unknown City', country: 'Unknown', countryCode: '' };
-}
-
-// Strip the 'Unknown City' failure sentinel so it never leaks into app state
-// as if it were a real, resolved place. Coordinates are kept — the feed still
-// sends real lat/lng and lets the server attempt its own (independent) geocode.
-function sanitizeGeo(geo: GeoResult): GeoResult {
-  return geo.city === 'Unknown City' ? { ...geo, city: '' } : geo;
-}
-
-// Never persist a failed geocode — a cached 'Unknown City' would label every
-// post wrong until the user clears storage. The server also resolves the city
-// from lat/lng as a safety net, but a good cache here avoids the round trip.
+// Never persist a failed geocode — a cached blank city would label every post
+// wrong until the user clears storage.
 function persistLocation(loc: LocationState) {
   if (!loc.city || loc.city === 'Unknown City') return;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(loc));
-  localStorage.setItem('nova_last_city', loc.city);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(loc));
+    localStorage.setItem('nova_last_city', loc.city);
+  } catch { /* private mode / storage full */ }
 }
 
-// A city the user picked by hand (City Explorer) is sticky: it survives
-// reloads and GPS must not silently override it. Re-enabling device location
-// via requestLocation() clears the flag.
-export function persistManualLocation(loc: LocationState) {
-  if (typeof window === 'undefined' || !loc.city) return;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(loc));
-  localStorage.setItem(MANUAL_KEY, '1');
-  localStorage.setItem('nova_last_city', loc.city);
+function readCached(): LocationState | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as LocationState;
+    if (parsed.city && parsed.city !== 'Unknown City') return parsed;
+    localStorage.removeItem(STORAGE_KEY);   // bad cache from an older version
+  } catch { /* ignore */ }
+  return null;
 }
 
-function isManualLocation(): boolean {
-  try { return localStorage.getItem(MANUAL_KEY) === '1'; } catch { return false; }
+/** May we read the position without surprising the user with a dialog? */
+async function gpsAllowed(): Promise<boolean> {
+  if (!geolocationAvailable()) return false;
+  if (isNative()) return checkLocationPermission();
+  try {
+    const { state } = await navigator.permissions.query({ name: 'geolocation' });
+    if (state !== 'prompt') return state === 'granted';
+  } catch { /* no Permissions API */ }
+  // iOS Safari keeps saying "prompt" for sites it has already allowed.
+  return gpsWorkedBefore();
 }
-
-const STORAGE_KEY = 'nova_location_v1';
-const MANUAL_KEY  = 'nova_location_manual';
 
 export function useLocation(): UseLocationReturn {
   const [location, setLocation] = useState<LocationState | null>(null);
@@ -163,206 +67,282 @@ export function useLocation(): UseLocationReturn {
   // Bumped whenever the manual/GPS mode flips, so the live watch re-evaluates.
   const [modeTick, setModeTick] = useState(0);
 
-  // Try to load cached location on mount
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
+  // The live state machine. Refs, not state: it advances on GPS callbacks and
+  // timers, and only its OUTCOME (a new `location`) should render anything.
+  const shownRef     = useRef<LocationState | null>(null);
+  const committedRef = useRef<LivePoint | null>(null);
+  const geocodedRef  = useRef<{ at: number; point: LivePoint } | null>(null);
+  // Where the shown town was last confirmed, and the town waiting to replace it.
+  const cityAnchorRef = useRef<LivePoint | null>(null);
+  const pendingRef   = useRef<{ place: ResolvedPlace; since: number } | null>(null);
+  const speedRef     = useRef<{ kmh: number; at: number; point: LivePoint } | null>(null);
+  const arrivingRef  = useRef(true);
+  const busyRef      = useRef(false);
+  const failsRef     = useRef(0);
+  const timerRef     = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stepRef      = useRef<() => void>(() => {});
 
-    const cached = localStorage.getItem(STORAGE_KEY);
-    if (cached) {
-      try {
-        const parsed: LocationState = JSON.parse(cached);
-        if (!parsed.city || parsed.city === 'Unknown City') {
-          // Self-heal: drop bad caches written by older app versions and
-          // fall through to a fresh geocode below
-          localStorage.removeItem(STORAGE_KEY);
-        } else {
-          setLocation(parsed);
-          setPermission('granted');
-          // Re-fetch in background to keep fresh — but never override a city
-          // the user picked by hand
-          if (parsed.enabled && !isManualLocation()) {
-            void requestLocationSilent();
-          }
+  const show = useCallback((next: LocationState) => {
+    shownRef.current = next;
+    setLocation(next);
+    persistLocation(next);
+  }, []);
+
+  const applyPlace = useCallback((place: ResolvedPlace, at: LivePoint) => {
+    pendingRef.current = null;
+    arrivingRef.current = false;
+    cityAnchorRef.current = at;
+    show({
+      ...place, lat: at.lat, lng: at.lng, accuracy: at.accuracy,
+      country: place.country || 'Unknown', enabled: true, live: true,
+    });
+  }, [show]);
+
+  /** The one place that decides what happens next; safe to call at any time. */
+  const step = useCallback(() => {
+    const later = (ms: number) => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => stepRef.current(), ms);
+    };
+    const at = committedRef.current;
+    if (!at || busyRef.current || isManualLocation() || document.visibilityState !== 'visible') return;
+
+    // A different town is waiting: has the user arrived, or are they passing by?
+    const pending = pendingRef.current;
+    if (pending) {
+      const s = speedRef.current;
+      // A phone at rest stops reporting, so an old speed reading means standing.
+      const speedKmh = arrivingRef.current || !s ? null : Date.now() - s.at > 30_000 ? 0 : s.kmh;
+      const anchor = cityAnchorRef.current;
+      if (shouldSwitchCity({
+        speedKmh,
+        msInNewCity: Date.now() - pending.since,
+        kmFromShownCity: anchor ? metresBetween(anchor, at) / 1000 : Infinity,
+      })) {
+        applyPlace(pending.place, at);
+      }
+    }
+
+    const wait = geocodeWaitMs(at, geocodedRef.current, Date.now());
+    if (wait === null) { if (pendingRef.current) later(PENDING_CHECK_MS); return; }
+    if (wait > 0) { later(wait); return; }
+
+    busyRef.current = true;
+    void lookupPlace(at.lat, at.lng).then(place => {
+      busyRef.current = false;
+      if (isManualLocation()) return;
+      if (!place) {
+        // Keep the last good name and ask again — a failed lookup must not leave
+        // the app in the previous town.
+        failsRef.current += 1;
+        if (!shownRef.current) {
+          show({ lat: at.lat, lng: at.lng, accuracy: at.accuracy, city: '', country: '', countryCode: '', enabled: true, live: true });
+        }
+        later(Math.min(RETRY_MIN_MS * 2 ** (failsRef.current - 1), RETRY_MAX_MS));
+        return;
+      }
+      failsRef.current = 0;
+      geocodedRef.current = { at: Date.now(), point: at };
+      const here = committedRef.current ?? at;
+      const shownCity = shownRef.current?.city;
+      if (!shownCity || shownCity === place.city) {
+        applyPlace(place, here);
+      } else {
+        const same = pendingRef.current?.place.city === place.city ? pendingRef.current : null;
+        pendingRef.current = { place, since: same?.since ?? Date.now() };
+      }
+      stepRef.current();
+    });
+  }, [applyPlace, show]);
+  useEffect(() => { stepRef.current = step; }, [step]);
+
+  const onFix = useCallback((fix: LivePoint) => {
+    if (isManualLocation()) return;
+    const now = Date.now();
+    noteGpsWorks(true);
+
+    const s = speedRef.current;
+    if (!s) speedRef.current = { kmh: 0, at: now, point: fix };
+    else if (now - s.at >= 3_000) {
+      const m = metresBetween(s.point, fix);
+      const noise = Math.max(s.point.accuracy ?? 0, fix.accuracy ?? 0);
+      speedRef.current = { kmh: m > noise ? (m / (now - s.at)) * 3_600 : 0, at: now, point: fix };
+    }
+
+    if (shouldCommit(fix, committedRef.current)) {
+      committedRef.current = fix;
+      const shown = shownRef.current;
+      // Far enough that the name may have changed: the position waits for the
+      // name (applyPlace sets both). "Vienna" pinned at a spot in Semmering
+      // would load a mix of the two.
+      if (shown?.city && !pendingRef.current && geocodeWaitMs(fix, geocodedRef.current, now) === null) {
+        show({ ...shown, lat: fix.lat, lng: fix.lng, accuracy: fix.accuracy, live: true });
+      }
+    }
+    stepRef.current();
+  }, [show]);
+
+  const oneFix = useCallback(async (prompt: boolean): Promise<boolean> => {
+    // The network fix answers in a second; GPS is the fallback, and the live
+    // watch sharpens whichever one arrives.
+    const fix = await getPosition({ enableHighAccuracy: false, timeout: 8_000, maximumAge: 30_000, prompt })
+      ?? await getPosition({ enableHighAccuracy: true, timeout: 12_000, maximumAge: 30_000, prompt });
+    if (!fix) return false;
+    clearManual();
+    onFix(fix);
+    return true;
+  }, [onFix]);
+
+  /** Forget where we were: the next fix decides everything afresh. */
+  const startFresh = useCallback(() => {
+    committedRef.current = null;
+    geocodedRef.current = null;
+    pendingRef.current = null;
+    speedRef.current = null;
+    arrivingRef.current = true;
+  }, []);
+
+  // ── Launch ────────────────────────────────────────────────────────────────
+  useEffect(() => {
+    let cancelled = false;
+    let status: globalThis.PermissionStatus | null = null;
+    void (async () => {
+      const cached = readCached();
+
+      if (cached && isManualLocation()) {
+        // A city picked by hand earlier today stays; one from yesterday gives
+        // way to where the user is now — if we are able to find out.
+        if (manualPickLapsed() && await gpsAllowed() && await oneFix(false)) {
+          if (!cancelled) setPermission('granted');
           return;
         }
-      } catch { /* ignore */ }
-    }
+        if (cancelled) return;
+        shownRef.current = cached;
+        setLocation(cached);
+        setPermission('granted');
+        return;
+      }
 
-    // On native the OS owns permission state: `navigator.permissions` is either
-    // absent or reports the WebView's idea of it rather than CoreLocation's. Ask
-    // the plugin instead, and only fetch silently when it says permission is
-    // already granted — so launching the app never fires an unprompted dialog.
-    if (isNative()) {
-      void (async () => {
-        const granted = await checkLocationPermission();
-        if (granted) { setPermission('granted'); void requestLocationSilent(); }
-        else setPermission('prompt');
-      })();
-      return;
-    }
+      if (cached) {
+        // Show the last town at once; the live watch below corrects it.
+        shownRef.current = cached;
+        cityAnchorRef.current = { lat: cached.lat, lng: cached.lng };
+        setLocation({ ...cached, live: false });
+        setPermission('granted');
+        return;
+      }
 
-    // Check browser permission state
-    if (navigator.permissions) {
-      navigator.permissions
-        .query({ name: 'geolocation' })
-        .then((result) => {
-          if (result.state === 'granted') {
-            setPermission('granted');
-            void requestLocationSilent();
-          } else if (result.state === 'denied') {
-            setPermission('denied');
-          } else {
-            setPermission('prompt');
-          }
-          result.onchange = () => {
-            if (result.state === 'denied') setPermission('denied');
-          };
-        })
-        .catch(() => setPermission('prompt'));
-    } else {
-      setPermission('prompt');
-    }
+      if (isNative()) {
+        // On native the OS owns permission state. Only fetch silently when it is
+        // already granted, so launching never fires an unprompted dialog.
+        const ok = await checkLocationPermission();
+        if (!cancelled) setPermission(ok ? 'granted' : 'prompt');
+        return;
+      }
+      try {
+        status = await navigator.permissions.query({ name: 'geolocation' });
+        if (cancelled) return;
+        setPermission(status.state);
+        // Allowed or blocked from the browser's own settings, mid-session.
+        status.onchange = () => { if (status) setPermission(status.state); };
+      } catch {
+        if (!cancelled) setPermission('prompt');
+      }
+    })();
+    return () => { cancelled = true; if (status) status.onchange = null; };
   // Mount-only on purpose: this reads the cache and the permission state once.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // The last position committed to state and the last one reverse-geocoded.
-  // The one-shot lookups below record theirs too, so the live watch's first fix
-  // doesn't geocode the same spot a second time.
-  const committedRef = useRef<LivePoint | null>(null);
-  const geocodedRef = useRef<{ at: number; point: LivePoint } | null>(null);
-  function noteResolvedFix(fix: LivePoint) {
-    committedRef.current = fix;
-    geocodedRef.current = { at: Date.now(), point: fix };
-  }
-
-  async function requestLocationSilent() {
-    if (!geolocationAvailable()) return;
-    // maximumAge kept short so a reopen in a new city (after travel) always
-    // gets an actually-current fix instead of reusing a stale one — the
-    // whole point of this call is to correct a possibly-wrong cached city.
-    const fix = await getPosition({ enableHighAccuracy: false, timeout: 8000, maximumAge: 60_000, prompt: false });
-    if (!fix) return; /* silent fail */
-    noteResolvedFix(fix);
-    const geo = sanitizeGeo(await reverseGeocode(fix.lat, fix.lng));
-    const loc: LocationState = { lat: fix.lat, lng: fix.lng, ...geo, enabled: true };
-    setLocation(loc);
-    setPermission('granted');
-    persistLocation(loc);
-  }
-
   const requestLocation = useCallback(async () => {
-    if (!geolocationAvailable()) {
-      setPermission('denied');
-      return;
-    }
-    // Explicit GPS request — switch back from a hand-picked city
-    try { localStorage.removeItem(MANUAL_KEY); } catch { /* ignore */ }
-    setModeTick(t => t + 1);
-    setPermission('loading');
+    if (!geolocationAvailable()) { setPermission('denied'); return false; }
+    if (!shownRef.current) setPermission('loading');
+    startFresh();
     // A deliberate user action, so this is the right moment to raise the OS
     // permission dialog on native (a no-op on web, where the browser prompts).
-    const fix = (await ensureLocationPermission())
-      ? await getPosition({ enableHighAccuracy: false, timeout: 10000 })
-      : null;
-    if (!fix) {
-      setPermission('denied');
-      return;
+    const wasManual = isManualLocation();
+    const ok = (await ensureLocationPermission()) && await oneFix(true);
+    if (!ok) {
+      noteGpsWorks(false);
+      if (!wasManual) setPermission('denied');
+      return false;
     }
-    noteResolvedFix(fix);
-    const geo = sanitizeGeo(await reverseGeocode(fix.lat, fix.lng));
-    const loc: LocationState = { lat: fix.lat, lng: fix.lng, ...geo, enabled: true };
-    setLocation(loc);
     setPermission('granted');
-    persistLocation(loc);
-  }, []);
+    setModeTick(t => t + 1);
+    return true;
+  }, [oneFix, startFresh]);
 
   const setLocationEnabled = useCallback((enabled: boolean) => {
-    setLocation((prev) => {
-      if (!prev) return prev;
-      const updated = { ...prev, enabled };
-      persistLocation(updated);
-      return updated;
-    });
+    if (shownRef.current) show({ ...shownRef.current, enabled });
     if (!enabled) setPermission('denied');
-  }, []);
+  }, [show]);
 
-  // A city the user picked by hand (City Explorer). Updating the hook's OWN
-  // `location` state is what makes the change stick: AppShell mirrors this state
-  // into the global context every time it changes, so the feed reloads for the
-  // new city immediately. Marking it manual stops GPS from silently overriding.
+  // A city the user picked by hand (City Explorer). AppShell mirrors this state
+  // into the global context, so the feed reloads for it immediately; marking it
+  // manual stops GPS from overriding it for the rest of the visit.
   const setManualLocation = useCallback((loc: LocationState) => {
-    const next: LocationState = { ...loc, enabled: true, live: false };
-    persistManualLocation(next);
-    setLocation(next);
+    markManual();
+    startFresh();
+    if (timerRef.current) clearTimeout(timerRef.current);
+    show({ ...loc, enabled: true, live: false });
     setPermission('granted');
-    setModeTick(t => t + 1);   // a hand-picked city stops the live watch
-  }, []);
+    setModeTick(t => t + 1);
+  }, [show, startFresh]);
 
   // ── Live location ─────────────────────────────────────────────────────────
-  // Once the user has granted location (and hasn't hand-picked a city), keep
-  // following them while the app is open: every real move updates the
-  // position, which re-stamps distances and re-ranks the feed around where they
-  // are now, and a bigger move re-resolves the neighbourhood / city — a new
-  // city reloads the feed for it. The watch is network-accuracy (Wi-Fi/cell,
-  // easy on the battery) and stops whenever the app is in the background.
-  const geocodingRef = useRef(false);
-  useEffect(() => {
-    if (permission !== 'granted' || !geolocationAvailable() || isManualLocation()) return;
-    if (location && !location.enabled) return;   // the user switched location off
-    let watch: GeoWatch | null = null;
+  // Unless a city was picked by hand, the app follows the phone for as long as
+  // it is on screen: every real move updates the position, and a new town
+  // reloads the feed for it. The watch stops in the background.
+  const enabled = location?.enabled !== false;
 
-    const onFix = (fix: LivePoint) => {
-      const decision = decideLiveUpdate(fix, committedRef.current, geocodedRef.current, Date.now());
-      if (!decision.commit) return;
-      committedRef.current = fix;
-      setLocation(prev => {
-        if (!prev || !prev.city) return prev;   // the first resolve below names it
-        const next: LocationState = { ...prev, lat: fix.lat, lng: fix.lng, accuracy: fix.accuracy, live: true };
-        persistLocation(next);
-        return next;
-      });
-      if (!decision.regeocode || geocodingRef.current) return;
-      geocodingRef.current = true;
-      geocodedRef.current = { at: Date.now(), point: fix };
-      void reverseGeocode(fix.lat, fix.lng)
-        .then(raw => {
-          const geo = sanitizeGeo(raw);
-          if (!geo.city || isManualLocation()) return;   // keep the last good name
-          setLocation(prev => {
-            const next: LocationState = {
-              ...(prev ?? {}),
-              ...geo,
-              lat: committedRef.current?.lat ?? fix.lat,
-              lng: committedRef.current?.lng ?? fix.lng,
-              accuracy: committedRef.current?.accuracy ?? fix.accuracy,
-              enabled: true,
-              live: true,
-            };
-            persistLocation(next);
-            return next;
-          });
-        })
-        .finally(() => { geocodingRef.current = false; });
-    };
+  // Allowed, but the first position is still on its way: report "loading" so the
+  // feed waits for the real town instead of guessing one from the IP address.
+  // Bounded — a phone that never gets a fix must not hold the feed back.
+  const [gaveUp, setGaveUp] = useState(false);
+  const resolving = permission === 'granted' && !location && !gaveUp;
+  useEffect(() => {
+    if (!resolving) return;
+    const t = setTimeout(() => setGaveUp(true), 9_000);
+    return () => clearTimeout(t);
+  }, [resolving]);
+
+  useEffect(() => {
+    if (permission !== 'granted' || !enabled || !geolocationAvailable()) return;
+    let watch: GeoWatch | null = null;
+    let hiddenAt = 0;
 
     const start = () => {
-      if (watch || document.visibilityState !== 'visible') return;
-      watch = watchPosition(onFix, undefined, { enableHighAccuracy: false, maximumAge: 15_000, timeout: 30_000 });
+      if (watch || isManualLocation() || document.visibilityState !== 'visible') return;
+      watch = watchPosition(onFix, undefined, { enableHighAccuracy: true, maximumAge: 5_000, timeout: 30_000 });
     };
     const stop = () => { watch?.clear(); watch = null; };
-    const onVisibility = () => (document.visibilityState === 'visible' ? start() : stop());
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') { hiddenAt = Date.now(); stop(); return; }
+      if (hiddenAt && Date.now() - hiddenAt > AWAY_MS) {
+        arrivingRef.current = true;
+        speedRef.current = null;
+      }
+      if (manualPickLapsed()) {
+        void gpsAllowed().then(ok => (ok ? oneFix(false) : false)).then(ok => { if (ok) setModeTick(t => t + 1); });
+        return;
+      }
+      start();
+      stepRef.current();
+    };
+    const onOnline = () => { failsRef.current = 0; stepRef.current(); };
 
     start();
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onVisibility);
+    window.addEventListener('online', onOnline);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onVisibility);
+      window.removeEventListener('online', onOnline);
+      if (timerRef.current) clearTimeout(timerRef.current);
       stop();
     };
-  // Re-evaluated when permission or the GPS/manual mode changes — NOT on every
-  // position, or each fix would tear the watch down and start a new one.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [permission, modeTick, location?.enabled]);
+  }, [permission, modeTick, enabled, onFix, oneFix]);
 
-  return { location, permission, requestLocation, setLocationEnabled, setManualLocation };
+  return { location, permission: resolving ? 'loading' : permission, requestLocation, setLocationEnabled, setManualLocation };
 }

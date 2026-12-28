@@ -12,39 +12,11 @@ interface Props {
 }
 
 // ── Geometry ─────────────────────────────────────────────────────────────────
-// Every number that decides where the bar sits lives here, so the bar and
-// everything that has to stay clear of it (NAV_CLEARANCE) can never disagree.
-//
-// The bottom inset, from the most to the least reliable source:
-//   1. `--safe-area-inset-bottom` — Capacitor 8 writes the real system-bar
-//      inset here on Android, where many WebViews report env() as 0 and the
-//      labels would otherwise sit under the gesture bar / 3-button nav.
-//   2. `env(safe-area-inset-bottom)` — iOS Safari, iOS home-screen apps,
-//      Chrome on Android with viewport-fit=cover.
-//   3. 0.
-const INSET = 'var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))';
-
-// Room left under the labels. The iPhone home indicator is a 5pt pill sitting
-// 8pt off the bottom edge — it needs ~13pt, not the 34pt the inset reports.
-// Applying the full inset left a dark band under the labels that read as "the
-// buttons are too high". Reclaiming 22px of it puts the labels just clear of
-// the pill:
-//   iPhone with home indicator (34px) → 12px
-//   Android 3-button nav (~48px)      → 26px  (still fully clear of the buttons)
-//   Android gesture nav (~24px)       →  4px
-//   no inset at all (0px)             →  4px
-// max() keeps it from ever going negative on a device with a small inset.
-export const SAFE_BOTTOM = `max(calc(${INSET} - 22px), 4px)`;
-
-// The bar's own content height: 28px icon pill + 2px gap + 14px label line,
-// centred with a few px either side. Fixed, so the bar is the same height on
-// every device and NAV_CLEARANCE below is exact rather than an estimate (the
-// old bar was ~8px taller than the clearance it advertised).
-const BAR_HEIGHT = 54;
-
-// Total space the fixed nav occupies. Anything that has to sit clear of the
-// nav MUST use this rather than re-deriving it from the raw inset.
-export const NAV_CLEARANCE = `calc(${BAR_HEIGHT}px + ${SAFE_BOTTOM})`;
+// The numbers live in globals.css (--nova-bar-h, --nova-nav-pad) because they
+// depend on the device: OS, orientation and screen width. Anything that has to
+// sit clear of the nav MUST use NAV_CLEARANCE rather than re-deriving it, so the
+// bar and everything around it can never disagree.
+export const NAV_CLEARANCE = 'calc(var(--nova-bar-h) + var(--nova-nav-pad))';
 
 const ACTIVE = '#a78bfa';
 const IDLE = '#8a8a9e';
@@ -63,7 +35,7 @@ function NavButton({ Icon, label, isActive, onClick, badge, center }: {
       onClick={onClick}
       aria-label={label}
       aria-current={isActive ? 'page' : undefined}
-      className="relative flex flex-col items-center justify-center flex-1 h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nova-violet rounded-xl"
+      className="relative flex flex-col items-center justify-end flex-1 h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nova-violet rounded-xl"
       style={{ minWidth: 0, gap: 2 }}
     >
       <motion.div
@@ -129,16 +101,16 @@ export default function BottomNav({ active, onChange }: Props) {
       aria-label="Main"
       className="glass-nav fixed bottom-0 left-0 right-0 z-40"
       style={{
-        // Exact height: bar + the trimmed inset. box-sizing is border-box, so
-        // the padding sits INSIDE this height and the bar's background runs
-        // all the way to the bottom edge of the screen.
+        // Exact height: bar + the clearance over the system bar. box-sizing is
+        // border-box, so the padding sits INSIDE this height and the bar's
+        // background runs all the way to the bottom edge of the screen.
         height: NAV_CLEARANCE,
-        paddingBottom: SAFE_BOTTOM,
+        paddingBottom: 'var(--nova-nav-pad)',
         paddingLeft: 'env(safe-area-inset-left, 0px)',
         paddingRight: 'env(safe-area-inset-right, 0px)',
       }}
     >
-      <div className="flex items-stretch justify-around" style={{ height: BAR_HEIGHT }}>
+      <div className="flex items-stretch justify-around h-full mx-auto" style={{ maxWidth: 620 }}>
         {tabs.map(({ id, Icon, label, badge, center }) => (
           <NavButton
             key={id}

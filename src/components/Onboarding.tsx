@@ -15,6 +15,7 @@ const INTEREST_OPTIONS: { id: Category; emoji: string; label: string; color: str
   { id: 'art',         emoji: '🎨', label: 'Art',         color: '#a855f7' },
   { id: 'fitness',     emoji: '💪', label: 'Fitness',     color: '#ef4444' },
   { id: 'outdoors',    emoji: '🏞️', label: 'Outdoors',   color: '#22c55e' },
+  { id: 'snow',        emoji: '⛷️', label: 'Snow sports', color: '#38bdf8' },
   { id: 'venues',      emoji: '🍸', label: 'Nightlife',   color: '#ec4899' },
   { id: 'sports',      emoji: '⚽', label: 'Sports',      color: '#16a34a' },
   { id: 'fashion',     emoji: '👗', label: 'Fashion',     color: '#db2777' },
@@ -27,7 +28,7 @@ const INTEREST_OPTIONS: { id: Category; emoji: string; label: string; color: str
 ];
 
 interface Props {
-  onRequestLocation?: () => Promise<void>;
+  onRequestLocation?: () => Promise<unknown>;
   locationGranted?: boolean;
 }
 
@@ -85,7 +86,7 @@ export default function Onboarding({ onRequestLocation, locationGranted = false 
         background: 'linear-gradient(160deg, #0d0618 0%, #120824 40%, #0a0a0f 70%, #06060e 100%)',
         justifyContent: 'safe center',
         paddingTop: 'max(env(safe-area-inset-top, 0px), 16px)',
-        paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 12px)',
+        paddingBottom: 'max(var(--nova-inset-b), 12px)',
       }}
     >
       {/* Background orbs */}

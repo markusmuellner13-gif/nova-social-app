@@ -260,13 +260,13 @@ export default function ProfileTab({ onOpenAuth }: Props) {
         {showSettings && (
           <>
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-              className="fixed inset-0 z-40" style={{ background: 'rgba(0,0,0,0.65)', backdropFilter: 'blur(4px)' }}
+              className="fixed inset-0 z-40" style={{ background: 'rgba(0,0,0,0.65)' }}
               onClick={() => setShowSettings(false)} />
             <motion.div
               initial={{ y: '100%' }} animate={{ y: 0 }} exit={{ y: '100%' }}
               transition={{ type: 'spring', damping: 28, stiffness: 300 }}
               className="fixed bottom-0 left-0 right-0 z-50 rounded-t-3xl pb-10 pt-2 flex flex-col overflow-y-auto"
-              style={{ background: 'rgba(20,17,30,0.98)', border: '1px solid rgba(255,255,255,0.07)', maxHeight: '85dvh', backdropFilter: 'blur(20px)' }}>
+              style={{ background: 'rgba(20,17,30,0.98)', border: '1px solid rgba(255,255,255,0.07)', maxHeight: '85dvh' }}>
               <div className="w-10 h-1 rounded-full mx-auto mb-4" style={{ background: '#3a3a4a' }} />
               <div className="flex items-center justify-between px-5 mb-4">
                 <p className="text-base font-bold text-white">Settings</p>
@@ -667,7 +667,7 @@ export default function ProfileTab({ onOpenAuth }: Props) {
                 <motion.button key={key} whileTap={{ scale: 0.94 }}
                   onClick={() => (user ? setShowConnections(key) : onOpenAuth())}
                   className="flex flex-col items-center px-3 py-2 rounded-2xl"
-                  style={{ background: 'rgba(255,255,255,0.04)', backdropFilter: 'blur(12px)', border: '1px solid rgba(255,255,255,0.06)' }}>
+                  style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.06)' }}>
                   <span className="text-lg font-bold text-white">{formatCount(value)}</span>
                   <span className="text-xs" style={{ color: '#888899' }}>{label}</span>
                 </motion.button>
@@ -683,7 +683,7 @@ export default function ProfileTab({ onOpenAuth }: Props) {
               { label: t.profile.going, value: goingPosts.length,       emoji: '✅' },
             ].map(({ label, value, emoji }) => (
               <div key={label} className="flex flex-col items-center py-2.5 rounded-2xl"
-                style={{ background: 'rgba(255,255,255,0.04)', backdropFilter: 'blur(12px)', border: '1px solid rgba(255,255,255,0.06)' }}>
+                style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.06)' }}>
                 <span className="text-base font-bold text-white">{emoji} {formatCount(value)}</span>
                 <span className="text-xs mt-0.5" style={{ color: '#888899' }}>{label}</span>
               </div>
@@ -715,7 +715,7 @@ export default function ProfileTab({ onOpenAuth }: Props) {
             {user ? (
               <>
                 <button className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-white"
-                  style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.08)', backdropFilter: 'blur(12px)' }}>
+                  style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.08)' }}>
                   {t.profile.editProfile}
                 </button>
                 {supabase && (
