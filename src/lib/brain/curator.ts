@@ -62,6 +62,22 @@ function preferred(a: ApiPost, b: ApiPost): ApiPost {
   return (a.caption?.length ?? 0) >= (b.caption?.length ?? 0) ? a : b;
 }
 
+/**
+ * One card per programme: a tournament played on eight days, or a weekly class,
+ * is listed once, on its next date. Expects events soonest first.
+ */
+export function nextOfEach(posts: ApiPost[]): ApiPost[] {
+  const seen = new Set<string>();
+  return posts.filter(p => {
+    const title = titleKey(p);
+    if (!p.isEvent || !title) return true;
+    const key = `${title}|${(p.location?.lat ?? 0).toFixed(2)}|${(p.location?.lng ?? 0).toFixed(2)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function mergeDuplicates(posts: ApiPost[]): { merged: ApiPost[]; removed: number } {
   const out: ApiPost[] = [];
   let removed = 0;

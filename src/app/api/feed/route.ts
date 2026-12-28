@@ -15,7 +15,7 @@ import { dbReadEnabled, queryEventsNear, queryEventsByCountry } from '@/lib/even
 import { logSourceError } from '@/lib/sourceBreaker';
 import { recordDemand } from '@/lib/demand';
 import { assessQuality, qualityFloorFor } from '@/lib/brain/quality';
-import { mergeDuplicates } from '@/lib/brain/curator';
+import { mergeDuplicates, nextOfEach } from '@/lib/brain/curator';
 import { persistInBackground } from '@/lib/brain/persist';
 import { rankForVisitor } from '@/lib/brain/prominence';
 
@@ -427,7 +427,7 @@ async function resolveFeed(request: NextRequest, onPartial?: PartialSink) {
           // Nova Brain's curator already merges these on the way IN; this
           // catches what earlier sweeps stored before it existed, so nobody
           // sees "Michael Patrick Kelly" three times in one page.
-          dbPosts = mergeDuplicates(dbPosts).merged;
+          dbPosts = nextOfEach(mergeDuplicates(dbPosts).merged);
 
           const nearestKm = dbPosts.length
             ? Math.min(...dbPosts.map(p => haversineKm(lat, lng, p.location?.lat ?? 0, p.location?.lng ?? 0)))

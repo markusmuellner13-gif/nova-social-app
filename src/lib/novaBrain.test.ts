@@ -27,6 +27,16 @@ describe('parseIntent', () => {
     expect(i.window).toBe('any');
   });
 
+  it('reads whole words only', () => {
+    expect(parseIntent('party events in barcelona').categories).toEqual(['events']);
+  });
+
+  it('answers "what should I see" with sights, and ski questions with snow', () => {
+    expect(parseIntent('what should I see here?').categories).toEqual(['sightseeing']);
+    expect(parseIntent('Was kann ich hier besichtigen?').categories).toEqual(['sightseeing']);
+    expect(parseIntent('where can I go skiing?').categories).toEqual(['snow']);
+  });
+
   it('flags clearly off-topic requests', () => {
     const i = parseIntent('write me some python code');
     expect(i.offTopic).toBe(true);

@@ -1,6 +1,6 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 import { countRows, dbReadEnabled, readAllEventPins, readPinsInBox, readPostById } from '@/lib/eventsDb';
-import { cacheGet, cacheSet } from '@/lib/serverCache';
+import { cacheGet, cacheIncr, cacheSet } from '@/lib/serverCache';
 import { isOver, isPinTile, rowToTuple, thinPins, tileBox, type PinTuple } from '@/lib/mapPins';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -13,16 +13,18 @@ import { isOver, isPinTile, rowToTuple, thinPins, tileBox, type PinTuple } from 
 // All three are the same for every visitor, so the CDN answers nearly all of it.
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const maxDuration = 30;
+export const maxDuration = 120;
 
 // The anon role has a 3s statement timeout, and while an ingest run is writing a
 // query can hit it. That used to hand every visitor in that window an EMPTY globe
 // for their whole session. Now: one retry, then the last good set from Redis.
-const LAST_GOOD_KEY = 'nova:map:lastgood:v3';
+const LAST_GOOD_KEY = 'nova:map:lastgood:v4';
 /** Past this many events, fewer pins stand for each area so the globe stays light. */
 const BUSY_WORLD = 25_000;
 const LAST_GOOD_TTL_S = 24 * 60 * 60;
 const RETRY_DELAY_MS = 400;
+const REBUILD_AFTER_MS = 15 * 60_000;
+const REBUILD_LOCK = 'nova:map:rebuild';
 const TILE_PIN_LIMIT = 2000;
 /** From this tile zoom on, places and things to do join the events. */
 const PLACES_FROM_TILE = 11;
@@ -77,24 +79,38 @@ async function oneTile(z: number, x: number, y: number) {
   }
 }
 
+interface World { pins: PinTuple[]; count: number; places: number; at: number }
+
+/** Read every event and thin them out. Takes 5–10 s, and more as the app grows. */
+async function buildWorld(): Promise<World | null> {
+  const placesCount = countRows(true);
+  const rows = (await withRetry(readAllEventPins)).filter(r => !isOver(r.event_date_raw));
+  if (rows.length === 0) return null;
+  const pins = rows.length > BUSY_WORLD ? thinPins(rows, 0.4, 6) : thinPins(rows);
+  const body = { pins, count: pins.reduce((n, p) => n + p[6], 0), places: (await placesCount) ?? 0, at: Date.now() };
+  await cacheSet(LAST_GOOD_KEY, body, LAST_GOOD_TTL_S);
+  return body;
+}
+
 async function world() {
   if (!dbReadEnabled) return NextResponse.json({ pins: [], count: 0 }, { headers: NO_STORE });
-  try {
-    const placesCount = countRows(true);
-    const rows = (await withRetry(readAllEventPins)).filter(r => !isOver(r.event_date_raw));
-    if (rows.length > 0) {
-      const pins = rows.length > BUSY_WORLD ? thinPins(rows, 0.4, 6) : thinPins(rows);
-      const body = { pins, count: pins.reduce((n, p) => n + p[6], 0), places: (await placesCount) ?? 0 };
-      // Awaited: a serverless function can be frozen right after it responds,
-      // and a fire-and-forget write would then never land.
-      await cacheSet(LAST_GOOD_KEY, body, LAST_GOOD_TTL_S);
-      return NextResponse.json(body, { headers: cached(900, 3600) });
+  // Nobody waits for the rebuild: the last set goes out at once, and a fresh one
+  // is made after the response when it is due.
+  const last = await cacheGet<World>(LAST_GOOD_KEY).catch(() => null);
+  if (last?.pins?.length) {
+    const due = Date.now() - last.at > REBUILD_AFTER_MS;
+    if (due) {
+      after(async () => {
+        // One rebuild at a time, however many people are looking.
+        if (((await cacheIncr(REBUILD_LOCK, 120)) ?? 1) > 1) return;
+        try { await buildWorld(); } catch (err) { logged(err); }
+      });
     }
-  } catch (err) { logged(err); }
-  const lastGood = await cacheGet<{ pins: PinTuple[]; count: number; places?: number }>(LAST_GOOD_KEY).catch(() => null);
-  if (lastGood?.pins?.length) {
-    // Cached only briefly, so the live set returns as soon as the database does.
-    return NextResponse.json({ ...lastGood, stale: true }, { headers: cached(60, 300) });
+    return NextResponse.json(last, { headers: due ? cached(60, 300) : cached(600, 3600) });
   }
+  try {
+    const body = await buildWorld();
+    if (body) return NextResponse.json(body, { headers: cached(600, 3600) });
+  } catch (err) { logged(err); }
   return NextResponse.json({ pins: [], count: 0 }, { headers: NO_STORE });
 }
