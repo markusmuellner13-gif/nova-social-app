@@ -11,6 +11,7 @@ import { crawlCityEvents } from '@/lib/sources/webCrawler';
 import { fetchEventfrogEvents, inEventfrogArea } from '@/lib/sources/eventfrog';
 import { recordTownVisit } from '@/lib/brain/towns';
 import { eventsCacheKey, cacheTtl, cacheGet, cacheSet } from '@/lib/serverCache';
+import { withoutAdultOnly } from '@/lib/adultOnly';
 import { dbReadEnabled, queryEventsNear, queryEventsByCountry } from '@/lib/eventsDb';
 import { logSourceError } from '@/lib/sourceBreaker';
 import { recordDemand } from '@/lib/demand';
@@ -366,7 +367,7 @@ async function resolveFeed(request: NextRequest, onPartial?: PartialSink) {
     // An empty page is only ever stored on purpose (EMPTY_TTL_S, a computed
     // "nothing here"), so it is served like any other hit.
     if (cached && Array.isArray(cached.posts)) {
-      return NextResponse.json(cached, { headers: { 'Cache-Control': 'no-store', 'x-nova-cache': 'HIT' } });
+      return NextResponse.json({ ...cached, posts: withoutAdultOnly(cached.posts) }, { headers: { 'Cache-Control': 'no-store', 'x-nova-cache': 'HIT' } });
     }
 
     // ── DB-first: serve from our OWN events DB when it has coverage here ──────

@@ -6,6 +6,7 @@ import { crawlCityEvents } from '@/lib/sources/webCrawler';
 import { finalizePhotos } from '@/lib/sources/venuePhoto';
 import { dedupePosts, dropExpired, withDistance, type ApiPost } from '@/lib/sources/shared';
 import { queryEventsNear } from '@/lib/eventsDb';
+import { withoutAdultOnly } from '@/lib/adultOnly';
 import { dbReadEnabled } from '@/lib/eventsDb';
 import { cacheGet, cacheSet } from '@/lib/serverCache';
 import {
@@ -132,7 +133,7 @@ export async function GET(request: NextRequest) {
     + `:${from ?? '*'}:${to ?? '*'}:${[...kindsParam].sort().join('+') || 'all'}:${count}`;
   const cached = await cacheGet<{ posts: ActivityPost[] }>(cacheKey).catch(() => null);
   if (cached?.posts?.length) {
-    return NextResponse.json({ ...cached, city, country, cached: true }, { headers: CACHE_HEADERS });
+    return NextResponse.json({ ...cached, posts: withoutAdultOnly(cached.posts), city, country, cached: true }, { headers: CACHE_HEADERS });
   }
 
   // Fan out. Each source is individually time-boxed and individually allowed to
