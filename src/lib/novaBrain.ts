@@ -29,16 +29,18 @@ const CATEGORY_KEYWORDS: Record<string, string[]> = {
   art:         ['art', 'gallery', 'galleries', 'exhibition', 'exhibitions', 'museum', 'museums', 'expo', 'painting', 'photography'],
   food:        ['food', 'restaurant', 'restaurants', 'eat', 'dining', 'dinner', 'lunch', 'brunch', 'foodie', 'street food', 'wine', 'tasting', 'market', 'markets'],
   restaurants: ['restaurant', 'restaurants', 'bar', 'bars', 'rooftop', 'cafe', 'cafes', 'coffee'],
-  fitness:     ['fitness', 'gym', 'yoga', 'workout', 'hiking', 'wellness', 'pilates'],
+  fitness:     ['fitness', 'gym', 'yoga', 'workout', 'wellness', 'pilates'],
   tech:        ['tech', 'technology', 'startup', 'startups', 'hackathon', 'coding', 'developer', 'meetup'],
   community:   ['community', 'meetup', 'meetups', 'volunteer', 'social', 'networking'],
   fashion:     ['fashion', 'vintage', 'thrift', 'shopping', 'boutique', 'designer'],
-  sightseeing: ['sightseeing', 'landmark', 'landmarks', 'tour', 'tours', 'sights', 'monument', 'historic', 'attraction', 'attractions'],
+  sightseeing: ['sightseeing', 'landmark', 'landmarks', 'tour', 'tours', 'sights', 'monument', 'historic', 'attraction', 'attractions', 'see', 'visit', 'worth seeing', 'castle', 'castles', 'church', 'churches', 'palace', 'temple', 'explore', 'sehenswürdigkeiten', 'sehenswürdigkeit', 'anschauen', 'besichtigen', 'sehen'],
+  outdoors:    ['outdoors', 'hike', 'hikes', 'hiking', 'nature', 'park', 'parks', 'lake', 'lakes', 'beach', 'beaches', 'waterfall', 'waterfalls', 'viewpoint', 'mountain', 'mountains', 'trail', 'trails', 'wandern', 'natur', 'strand'],
+  snow:        ['ski', 'skiing', 'snowboard', 'snowboarding', 'snow', 'sledding', 'skifahren', 'rodeln', 'skigebiet', 'skigebiete', 'ski resort', 'ski resorts'],
   hotels:      ['hotel', 'hotels', 'stay', 'accommodation', 'spa'],
   events:      ['event', 'events', 'happening', 'things to do', 'whats on', "what's on", 'going on', 'anything to do'],
 };
 
-const APP_CATEGORIES = ['events', 'music', 'sports', 'art', 'food', 'restaurants', 'fitness', 'tech', 'community', 'fashion', 'sightseeing', 'hotels'];
+const APP_CATEGORIES = ['events', 'music', 'sports', 'art', 'food', 'restaurants', 'fitness', 'tech', 'community', 'fashion', 'sightseeing', 'outdoors', 'snow', 'hotels'];
 
 export interface Intent {
   categories: string[];
@@ -49,13 +51,24 @@ export interface Intent {
 
 const OFF_TOPIC = ['code', 'coding', 'python', 'javascript', 'homework', 'essay', 'medical', 'doctor', 'politics', 'stock', 'crypto', 'recipe', 'translate', 'math', 'weather forecast'];
 
+/** The word itself: "party" is not "art", and Barcelona is not a bar. */
+function saysWord(message: string, word: string): boolean {
+  const at = (from: number): boolean => {
+    const i = message.indexOf(word, from);
+    if (i < 0) return false;
+    const before = message[i - 1] ?? ' ', after = message[i + word.length] ?? ' ';
+    return (!/\p{L}/u.test(before) && !/\p{L}/u.test(after)) || at(i + 1);
+  };
+  return at(0);
+}
+
 export function parseIntent(message: string): Intent {
   const m = ` ${message.toLowerCase()} `;
 
   const categories: string[] = [];
   for (const cat of APP_CATEGORIES) {
     const kws = CATEGORY_KEYWORDS[cat] ?? [];
-    if (kws.some(k => m.includes(k))) categories.push(cat);
+    if (kws.some(k => saysWord(m, k))) categories.push(cat);
   }
 
   let window: Intent['window'] = 'any';
@@ -70,7 +83,7 @@ export function parseIntent(message: string): Intent {
 
   // Off-topic only if it clearly asks for something unrelated AND mentions no
   // location/event intent.
-  const offTopic = OFF_TOPIC.some(k => m.includes(k)) && categories.length === 0;
+  const offTopic = OFF_TOPIC.some(k => saysWord(m, k)) && categories.length === 0;
 
   return { categories: categories.length ? categories : ['events', 'music', 'art', 'food', 'community'], window, freeOnly, offTopic };
 }
@@ -143,7 +156,7 @@ const WINDOW_LABEL: Record<Intent['window'], string> = {
 export interface BrainResult { reply: string; used: boolean; count: number }
 
 // Answer a user's question from our own events DB. `used` is false when the DB
-// had nothing relevant — the caller can then fall back to an LLM if it wants.
+// had nothing relevant — the caller can then look at the live sources.
 export async function answerLocally(opts: {
   message: string; city?: string; country?: string; lat?: number; lng?: number;
 }): Promise<BrainResult> {
@@ -193,7 +206,7 @@ export async function answerLocally(opts: {
       const k = titleOf(p).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 30);
       if (seen.has(k)) return false; seen.add(k); return true;
     })
-    .sort((a, b) => (a.eventDateRaw ?? '9999') < (b.eventDateRaw ?? '9999') ? -1 : 1);
+    .sort((a, b) => (a.eventDateRaw ?? '9999').localeCompare(b.eventDateRaw ?? '9999') || (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
 
   // Split the user's OWN city from nearby towns by real distance, so two
   // neighbouring cities never return the same answer and Vienna events are never
@@ -205,9 +218,11 @@ export async function answerLocally(opts: {
     ? intent.categories[0] : '';
 
   if (local.length > 0) {
-    const header = `Here's what's ${WINDOW_LABEL[intent.window]} ${where}${catLabel ? ` for ${catLabel}` : ''}: ✨`;
+    const header = local.every(p => !p.isEvent) ? `Here's where to go ${where}: ✨` : `Here's what's ${WINDOW_LABEL[intent.window]} ${where}${catLabel ? ` for ${catLabel}` : ''}: ✨`;
     const body = local.map(p => lineFor(p)).join('\n\n');
-    const footer = intent.freeOnly
+    const footer = local.every(p => !p.isEvent)
+      ? '\n\nOpen Discover for photos and directions! 🧭'
+      : intent.freeOnly
       ? '\n\nAll free entry 🎉 Open the feed for even more.'
       : '\n\nOpen the Events tab for the full list and directions! 🧭';
     return { used: true, count: local.length, reply: `${header}\n\n${body}${footer}` };
