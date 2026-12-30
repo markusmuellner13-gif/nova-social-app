@@ -17,6 +17,8 @@ const PARALLEL = 3;
 const PAGE = 100;
 const RADIUS_M = 250;
 const REST_MS = 14 * 24 * 60 * 60 * 1000;
+// Stop starting places this long before the budget ends: one slow place takes ~35 s.
+const WIND_DOWN_MS = 40_000;
 const UA = 'NovaBot/1.0 (+https://nova-phi-liart.vercel.app)';
 
 // Words that say what a place is, not which one it is.
@@ -74,12 +76,16 @@ export async function huntPhotos(budgetMs: number): Promise<PhotoReport> {
     report.at = '';
   }
   let doneAt: number | undefined;
-  while (Date.now() < end - 15_000 && report.errors < 30) {
+  while (Date.now() < end - WIND_DOWN_MS && report.errors < 30) {
     const places = await readBarePlaces(report.at, PAGE);
     if (places.length === 0) { doneAt = Date.now(); break; }
     const queue = [...places];
     await Promise.all(Array.from({ length: PARALLEL }, async () => {
-      for (let post = queue.shift(); post; post = queue.shift()) {
+      // The clock is checked per place, not per page: a hundred slow ones ran past
+      // the function's limit, and being killed there lost the position as well.
+      while (queue.length > 0 && Date.now() < end - WIND_DOWN_MS) {
+        const post = queue.shift()!;
+        report.at = post.id;   // taken in id order, and every place taken is finished
         const at = post.location;
         if (!at) continue;
         report.looked++;
@@ -96,7 +102,6 @@ export async function huntPhotos(budgetMs: number): Promise<PhotoReport> {
         if (image && await savePhoto(post, image)) report.found++;
       }
     }));
-    report.at = places[places.length - 1].id;
   }
   await cacheSet(CURSOR_KEY, { at: report.at, ...(doneAt ? { doneAt } : {}) }, 120 * 24 * 60 * 60);
   return report;
