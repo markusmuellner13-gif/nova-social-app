@@ -100,15 +100,17 @@ export function postToRow(
     // smaller one. See src/lib/cityName.ts.
     city: canonicalCity(post.location?.name?.split(',').slice(-1)[0]),
     country: country ?? null,
-    venue: post.eventVenue ?? null,
+    // Like the caption: kept in `raw`, which is all anybody reads. The columns are
+    // written as null so that a refreshed row gives its second copy back.
+    venue: null,
     lat: post.location?.lat ?? null,
     lng: post.location?.lng ?? null,
     start_at: Number.isFinite(startMs) ? new Date(startMs).toISOString() : null,
     event_date_raw: post.eventDateRaw ?? null,
-    price: post.price ?? null,
+    price: null,
     image: post.image ?? null,
-    url: post.eventUrl ?? null,
-    organizer: post.organizer ?? null,
+    url: null,
+    organizer: null,
     is_event: post.isEvent ?? true,
     popularity: post.likes ?? 0,
     raw: packPost(post),
@@ -392,10 +394,12 @@ export async function sampleEventsWorldwide(limit = 1000): Promise<ApiPost[]> {
 }
 
 // ── Size ─────────────────────────────────────────────────────────────────────
-// The free database plan holds 500 MB. At about 1.5 KB per row with its indexes
-// (measured during the first fill; older rows are fatter) this many rows stay comfortably inside it; the jobs that ADD things stop here
-// and carry on once expired events have made room.
-export const ROW_LIMIT = 210_000;
+// The free database plan holds 500 MB and turns read-only beyond it. Measured on
+// 30 December 2026: 394 MB with 210,700 rows, and about 1.6 KB for each further
+// row with its indexes. This many rows is about 450 MB.
+export const ROW_LIMIT = 245_000;
+/** Beyond the limit, only for new events close to the people who use the app. */
+export const NEAR_RESERVE = 5_000;
 
 /** How many rows there are, roughly (the planner's estimate). Null if unknown. */
 export async function countRows(onlyPlaces = false): Promise<number | null> {
@@ -409,6 +413,18 @@ export async function countRows(onlyPlaces = false): Promise<number | null> {
   } catch { return null; }
 }
 
+/** Which of these ids are in the table. On an error: none, so nothing is added unseen. */
+export async function storedIds(ids: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!writeClient) return out;
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await writeClient
+      .from('events').select('id').in('id', ids.slice(i, i + 100)).abortSignal(AbortSignal.timeout(5_000));
+    if (!error) for (const r of data ?? []) out.add((r as { id: string }).id);
+  }
+  return out;
+}
+
 /**
  * Go over stored rows of one source, in id order from where the last call
  * stopped, and delete the ones `isBad` picks out. `next` is '' at the end.
@@ -417,6 +433,8 @@ export async function dropStored(
   idPrefix: string, source: string, after: string,
   isBad: (r: { title: string | null; event_date_raw: string | null }) => boolean, pages = 12,
 ): Promise<{ dropped: number; next: string }> {
+  // Nothing goes suddenly bad a hundred at a time: that many means the judge is wrong.
+  const MOST = 80;
   let dropped = 0, next = after || idPrefix;
   if (!writeClient) return { dropped, next: after };
   for (let i = 0; i < pages; i++) {
@@ -427,6 +445,10 @@ export async function dropStored(
     if (error) break;
     const rows = (data ?? []) as { id: string; title: string | null; event_date_raw: string | null }[];
     const bad = rows.filter(isBad).map(r => r.id);
+    if (bad.length > MOST) {
+      console.error(`[eventsDb/drop] refused to delete ${bad.length} of ${rows.length} ${source} rows at once, e.g. "${rows.find(isBad)?.title}"`);
+      bad.length = 0;
+    }
     for (let j = 0; j < bad.length; j += 100) {
       const { error: failed } = await writeClient.from('events').delete().in('id', bad.slice(j, j + 100)).abortSignal(AbortSignal.timeout(8_000));
       if (failed) return { dropped, next: after };
@@ -436,6 +458,25 @@ export async function dropStored(
     next = rows[rows.length - 1].id;
   }
   return { dropped, next };
+}
+
+/** Stored events of the next `days` days, in id order after `after`; '' starts over. */
+export async function readUpcoming(source: string, after: string, days: number, limit = 200): Promise<{ posts: { post: ApiPost; country: string | null }[]; next: string }> {
+  if (!writeClient) return { posts: [], next: after };
+  const { data, error } = await writeClient
+    .from('events').select('id, country, raw')
+    .gt('id', after || 'nova_').lt('id', 'novb').eq('source', source)
+    .gt('expires_at', new Date().toISOString()).lt('expires_at', new Date(Date.now() + (days + 1) * 86_400_000).toISOString())
+    .order('id', { ascending: true }).limit(limit).abortSignal(AbortSignal.timeout(8_000));
+  if (error) return { posts: [], next: after };
+  const rows = (data ?? []) as { id: string; country: string | null; raw: StoredPost }[];
+  return { posts: rows.map(r => ({ post: unpackPost(r.raw), country: r.country })), next: rows.length < limit ? '' : rows[rows.length - 1].id };
+}
+
+export async function deleteEvents(ids: string[]): Promise<number> {
+  if (!writeClient || ids.length === 0) return 0;
+  const { error } = await writeClient.from('events').delete().in('id', ids.slice(0, 100)).abortSignal(AbortSignal.timeout(8_000));
+  return error ? 0 : Math.min(100, ids.length);
 }
 
 /** Listings whose category their ticket platform stated — lessons for the scout. */

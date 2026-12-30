@@ -21,7 +21,7 @@ extra shifts back to back.
 ## The scout (`src/lib/scout/`)
 
 `data/towns.json.gz` lists about 78,000 municipalities in 75 countries with their
-official website. Each run takes two of 64 groups and:
+official website. Each run takes two or more of 64 groups and:
 
 1. **chooses** (`run.ts: priority`) — sites that had events come first, then towns
    near where people use the app, then countries whose sites repay a visit, with
@@ -41,12 +41,31 @@ official website. Each run takes two of 64 groups and:
 Three online logistic-regression models over hashed words (`model.ts`):
 
 - **link** — which links lead to events. Lesson: did the page behind it have any?
+  Yes and no carry equal total weight (`trainBalanced`), and the two best links are
+  always opened: taught plainly, it concluded that no link is worth opening.
 - **sense** — which titles are no event. Lesson: what the filters threw out, and
   titles from ticket platforms as good examples.
 - **topic** — concert, match, market…? Lesson: ticket platforms label theirs.
 
 Plus the hit rate per country. `GET /api/cron/brain` (with the cron secret)
-reports how much of everything it has seen.
+reports how much of everything it has seen, with a diary of the last 30 days.
+
+It learns these things and nothing else: no data about people is used.
+
+### What keeps it honest
+
+- **Exam** (`exam.ts`) — one real event title in five is never taught, only tested.
+  If the model would throw out more than 2% of them, it may reject nothing.
+- **Undo** — a run whose lessons make it worse at categories or links forgets them.
+- **Fact check** (`check.ts`) — opens the pages of events in the next 8 days again.
+  "Cancelled" right at the title removes the event; one new date in the page's
+  published data moves it. A page that is missing or changed proves nothing: the
+  event stays.
+- **Brake** — it refuses to delete more than 80 of 1,000 stored entries at once.
+- **Second chance** — raise `METHOD` in `memory.ts` when it learns to look better,
+  and every town it gave up on is due again.
+
+Log lines to watch: `[scout]`, `[scout/check]`, `[scout/undone]`.
 
 ## The atlas (`src/lib/atlas/`)
 
@@ -66,9 +85,10 @@ Never generated and never stock:
 
 ## Size
 
-The free database plan holds 500 MB. `ROW_LIMIT` in `src/lib/eventsDb.ts` stops the
-jobs from adding rows beyond that; places leave room for events. On a bigger plan,
-raise `ROW_LIMIT`.
+The free database plan holds 500 MB. `ROW_LIMIT` in `src/lib/eventsDb.ts` keeps the
+table inside it. Near the limit the scout collects fewer days ahead, soonest first; at
+the limit it goes on refreshing, checking and learning, and only towns near users may
+add events (`NEAR_RESERVE`). On a bigger plan, raise `ROW_LIMIT`.
 
 ## Rebuilding the lists
 

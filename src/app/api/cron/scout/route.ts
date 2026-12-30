@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isCronRequest } from '@/lib/cronAuth';
-import { countRows, dbWriteEnabled, ROW_LIMIT } from '@/lib/eventsDb';
+import { countRows, dbWriteEnabled, NEAR_RESERVE, ROW_LIMIT } from '@/lib/eventsDb';
 import { loadLearnedTowns } from '@/lib/brain/towns';
 import { runScout } from '@/lib/scout/run';
 
@@ -16,15 +16,15 @@ export async function GET(request: NextRequest) {
   if (!dbWriteEnabled) return NextResponse.json({ ok: false, note: 'DB writes disabled' });
 
   const rows = await countRows();
-  if (rows !== null && rows >= ROW_LIMIT) {
-    // Not an error: the free database plan is full, so nothing may be added
-    // until expired events have made room.
-    console.warn(`[scout] database at its ${ROW_LIMIT} row limit (${rows}) — resting`);
-    return NextResponse.json({ ok: true, resting: true, rows });
-  }
+  // A full table is no reason to stop: events it knows are still refreshed, it goes
+  // on learning, and towns near the app's users may use the reserve.
+  const room = rows === null ? 2_000 : Math.max(0, ROW_LIMIT - rows);
+  const nearRoom = rows === null ? 0 : Math.max(0, ROW_LIMIT + NEAR_RESERVE - Math.max(rows, ROW_LIMIT));
   const people = await loadLearnedTowns(80).catch(() => []);
-  const report = await runScout({ budgetMs: BUDGET_MS, people, room: rows === null ? 5_000 : ROW_LIMIT - rows });
-  console.log(`[scout] ${report.visited} sites, ${report.productive} with events, ${report.written} written, ${report.lessons} lessons`);
+  const report = await runScout({ budgetMs: BUDGET_MS, people, room, nearRoom });
+  console.log(`[scout] ${report.visited} sites (${report.reachable} reached), ${report.productive} with events, ${report.written} written, ${report.takenBack} taken back, ${report.lessons} lessons, confidence ${report.confidence}, room ${room}, ${report.daysAhead} days ahead`);
+  console.log(`[scout/check] ${JSON.stringify(report.checked)}, categories right ${report.marks}, real events misjudged ${report.wrong}`);
+  if (report.undone.length) console.warn(`[scout/undone] forgot this run's lessons about ${report.undone.join(' and ')}: they made it worse`);
   if (report.visited >= 40 && report.productive === 0) {
     console.error(`[scout/barren] ${report.visited} sites visited, no events found on any of them`);
   }

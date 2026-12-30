@@ -18,11 +18,14 @@ export interface FoundDate {
   end: number;
 }
 
+// Letters with a stroke have no accent to take off: "ogłoszenie" is "ogloszenie".
+const STROKES: Record<string, string> = { ł: 'l', ø: 'o', đ: 'd', ı: 'i' };
+
 /** Lower case, no accents. Keeps the length equal so positions carry over. */
 export function fold(s: string): string {
   let out = '';
   for (const ch of s.toLowerCase()) {
-    const base = ch.normalize('NFD')[0];
+    const base = STROKES[ch] ?? ch.normalize('NFD')[0];
     out += (ch.length === 1 ? (base ?? ch).slice(0, 1) : ch);
   }
   return out;

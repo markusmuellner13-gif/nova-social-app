@@ -14,7 +14,7 @@ const NOT_AN_EVENT = new RegExp([
   'waste collection', 'trash', 'garbage', 'recycling (?:pick|coll|day)', 'raccolta (?:rifiuti|differenziata)', 'dechet', 'ordures', 'encombrants', 'afval', 'odpad', 'hulladek', 'rauchfang', 'kehrtermin', 'wasserzahler', 'zahlerables', 'odber odpadu', 'svoz', 'odbior', 'oud papier', 'inzameling',
   'papier$', '^sklo$', 'plasty', 'komunal\\b', 'kovove obaly', 'separovan', 'triedeny', '^zber\\b', 'vyvoz', 'residuos', 'basura', 'recogida', 'lixo\\b', 'coleta seletiva', 'avfall', '\\bsopor', 'affald', 'wertstoff', 'raccolta', 'bulk pick', 'brush pick', 'leaf collection',
   // government
-  '\\bcourt$', 'municipal court', 'tribunal', 'strategic plan', 'budget',
+  'formannskap', 'seance (?:ordinaire |extraordinaire )?du conseil', 'sedint[ae]', 'tanacsules', 'testuleti', 'obecne zastupitel', 'achiziti', '\\bcourt$', 'municipal court', 'tribunal', 'strategic plan', 'budget',
   // A carnival "Prunksitzung" is a party; every other Sitzung is a meeting.
   '(?<!prunk|faschings?|fasching|karnevals?|karneval|kappen|narren|fremden|kostum|damen|weiber|kinder|herren|gala)sitzung', 'hauptversammlung', 'generalversammlung', 'mitgliederversammlung', 'assemblee generale', 'abstimmung', 'wahlgang', 'wahlen\\b', 'elezion', 'voting', 'verkiezing', 'wybory', 'zasedani', 'valna hromada', 'gemeindeversammlung', 'assemblee communale', 'raadsvergadering', 'council$', 'council (?:work|session|retreat|agenda)', 'gemeinderat', 'gemeindevorstand', 'stadtrat', 'ausschuss', 'burgerversammlung', 'kundmachung', 'verordnung', 'bekanntmachung', 'ausschreibung', 'council meeting', 'city council', 'town council', 'board of', 'board meeting', 'committee', 'commission meeting', 'planning (?:board|commission)', 'zoning', 'public hearing', 'work session', 'consiglio comunale', 'conseil municipal', 'pleno (?:ordinario|municipal|extraordinario)', 'gemeenteraad', 'zastupitelstv', 'sesja rady', 'onkormanyzat', 'kommunestyre', 'fullmaktige',
   'wahltag', 'volksbegehren', 'election day', 'primary election', 'early voting',
@@ -31,7 +31,9 @@ const NOT_AN_EVENT = new RegExp([
   // site furniture
   'alle anzeigen', 'show all', 'wybierz', 'vyberte', 'seleccion[ae] ', 'selectionne[rz]', 'kies een', 'select (?:a|an|your) ', 'choose (?:a|an|your) ',
   'veranstaltungskalender', 'terminkalender', '^avvisi', '^uvod', '^home$', 'homepage', 'startseite',
-  'cookie', 'datenschutz', 'impressum', 'newsletter', 'read more', 'mehr erfahren', 'weiterlesen', 'aushang', 'protokoll', 'fotogaler', 'photo gallery', 'pocasi', 'aktualit', 'wetter$', 'webcam', 'sirenentest', 'kontejner', 'candidature', 'consultation',
+  'cookie', 'datenschutz', 'impressum', 'newsletter', 'read more', 'mehr erfahren', 'weiterlesen', 'aushang', 'protokoll', 'fotogaler', 'photo gallery', 'pocasi', 'aktualit', 'wetter$', 'webcam', 'sirenentest', 'kontejner', 'candidature', 'consultation', 'drobeckova', 'breadcrumb', 'pokaz liste', 'nuvoloso', 'galileo corporation', '^undefined$',
+  // works and jobs
+  'vystavba (?:chodnik|kanalizac|vodovod)', 'rekonstrukce (?:chodnik|silnic|mostu|komunikac)', 'branch manager', 'campground attendant',
 ].map(w => `\\b(?:\\p{L}*)${w}`).join('|'), 'u');
 
 // Too short or too common inside other words to match anywhere but alone.
@@ -65,7 +67,7 @@ export function isOnlyDayWords(text: string): boolean {
 }
 
 // Names of plain days. As a title they mean "there is nothing on, it's a holiday".
-const JUST_A_DAY = /^(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|monday|tuesday|wednesday|thursday|friday|saturday|sunday|neujahr|neujahrstag|silvester|weihnachten|christtag|stefanitag|heilige drei konige|karfreitag|ostersonntag|ostermontag|christi himmelfahrt|pfingstmontag|pfingstsonntag|fronleichnam|staatsfeiertag|nationalfeiertag|allerheiligen|mariae? (?:himmelfahrt|empfangnis)|new year'?s day|memorial day|labor day|thanksgiving(?: day)?|christmas(?: day| eve)?|presidents'? day|veterans day|columbus day|martin luther king.{0,12}|juneteenth|capodanno|ferragosto|natale|epifania|pasqua|noel|jour de l'an|heute|morgen|today|tomorrow|termine?|events?|veranstaltung(?:en)?|kalender|calendar|details?|kalendar(?: akci)?|calendario|agenda|eventi|akce|actualites|notizie|news|aktuelles|novinky|kontakt|contact|contatti|anschrift|adresse|address|gemeindeamt|amtszeiten|offnungszeiten|opening hours|weitere termine|nachste termine|alle termine|upcoming events|special events|community events|all events|cine|cinema|kino|bio|next events|datum|date|uhrzeit|zeit|time|ort|wo|wann|beginn|start|ende|end|mehr|more|info|alle|all|ganztagig|all day)$/;
+const JUST_A_DAY = /^(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|monday|tuesday|wednesday|thursday|friday|saturday|sunday|neujahr|neujahrstag|silvester|weihnachten|christtag|stefanitag|heilige drei konige|karfreitag|ostersonntag|ostermontag|christi himmelfahrt|pfingstmontag|pfingstsonntag|fronleichnam|staatsfeiertag|nationalfeiertag|allerheiligen|mariae? (?:himmelfahrt|empfangnis)|new year'?s day|memorial day|labor day|thanksgiving(?: day)?|christmas(?: day| eve)?|presidents'? day|veterans day|columbus day|martin luther king.{0,12}|juneteenth|capodanno|ferragosto|natale|epifania|pasqua|noel|jour de l'an|heute|morgen|today|tomorrow|termine?|events?|eventos?|wydarzenia|dzisiaj|veranstaltung(?:en)?|kalender|calendar|details?|kalendar(?: akci)?|calendario|agenda|eventi|akce|actualites|notizie|news|aktuelles|novinky|kontakt|contact|contatti|anschrift|adresse|address|gemeindeamt|amtszeiten|offnungszeiten|opening hours|weitere termine|nachste termine|alle termine|upcoming events|special events|community events|all events|cine|cinema|kino|bio|next events|datum|date|uhrzeit|zeit|time|ort|wo|wann|beginn|start|ende|end|mehr|more|info|alle|all|ganztagig|all day)$/;
 
 // What a calendar calls its sections. Alone they are a filter button, not a title.
 const SECTION = /^(?:saude(?: e bem[- ]estar)?|danca|desporto|esportes?|empregabilidade|cultura|educacao|formacao|musica|teatro|exposicoes|exposiciones|deportes?|juventud|infantil|salud|cultura y ocio|sport|sports|musik|music|musique|kultur|culture|theater|theatre|kunst|art|arts|film|bildung|education|gesundheit|health|familie|family|kinder|kids|jugend|youth|senioren|seniors|loisirs|spectacles?|expositions?|concerts?|konzerte?|ausstellungen|exhibitions?|markte|markets|festivals?|feste|hudba|divadlo|vystavy|sluzby|kultura|edukacja|muzyka|teatr|musica e spettacolo|spettacoli|mostre|sagre|cinema e teatro|community|workshops?|kurse|courses?|sonstiges|other|andere|altro|autres?|happy new year!?|merry christmas!?|season'?s greetings!?)$/;
@@ -73,6 +75,7 @@ const SECTION = /^(?:saude(?: e bem[- ]estar)?|danca|desporto|esportes?|empregab
 // What a page prints around its events: how many there are, how often it was read,
 // that there are none, that the hall is taken, and what the weather does.
 const PAGE_FURNITURE = new RegExp([
+  String.raw`^[\d ]+ чел\.?$`,
   String.raw`^\d+ (?:eventos?|events?|eventi|evenements?|wydarze\p{L}*|veranstaltung(?:en)?|termine?|akci|akce)(?![\p{L}])`,
   String.raw`^(?:просмотр|kliknij|czytaj dalej|nessun evento|keine (?:veranstaltung|termine)|kein termin|no (?:upcoming )?events|sin eventos|brak wydarzen|zadne akce|closed to the public|events for$)`,
   String.raw`^(?:el municipio|oficina casa consistorial|acontecendo|kategorien?|nabidka|vietor|oblacno|slnecno|st(?:v|r)(?:r|v)tok|csutortok)(?: / \p{L}+)?$`,
@@ -83,8 +86,14 @@ const PAGE_FURNITURE = new RegExp([
   String.raw`^\d{1,2} \p{L}{3}(?:lunedi|martedi|mercoledi|giovedi|venerdi|sabato|domenica)$`,
 ].join('|'), 'u');
 
+const CANCELLED = /(?:^|[^\p{L}])(?:abgesagt|entfallt|fallt aus|cancell?ed|annullat[oa]|annulee?s?|cancelad[oa]s?|suspendid[oa]|zrusen[oaey]?|odwolan[eyao]|afgelast|geannuleerd|peruttu|peruutettu|installt|avlyst|aflyst|elmarad|otkazan[oa]?|odpovedan[oa]?|anulat|отменен[оа]?|отменяется)(?![\p{L}])/u;
+
+/** Says that it won't happen. A real event once, so nothing to learn a bad word from. */
+export function isCancelled(text: string): boolean { return CANCELLED.test(fold(text)); }
+
 export function isNotAnEvent(title: string, date = ''): boolean {
   const t = fold(title).trim();
+  if (CANCELLED.test(t)) return true;
   if (SECTION.test(t) || PAGE_FURNITURE.test(t)) return true;
   // "Maypole 2023" next to a date in 2027: an old article, and the date is not its own.
   const years = (t.match(/(?<!\d)20[0-4]\d(?!\d)/g) ?? []).map(Number);

@@ -41,11 +41,14 @@ export class OnlineModel {
   bias: number;
   /** How many examples it has been trained on. */
   seen: number;
+  /** Share of recent examples that were a "yes". */
+  share: number;
 
-  constructor(weights?: Float32Array, bias = 0, seen = 0) {
+  constructor(weights?: Float32Array, bias = 0, seen = 0, share = 0.2) {
     this.weights = weights ?? new Float32Array(DIM);
     this.bias = bias;
     this.seen = seen;
+    this.share = share;
   }
 
   score(f: number[]): number {
@@ -64,11 +67,25 @@ export class OnlineModel {
     this.seen++;
   }
 
+  /**
+   * One example where "no" is far more common than "yes". Nine links in ten lead
+   * to no events, even good ones. Taught plainly, the model concluded that no link
+   * is worth opening: after 500 lessons "Events" had gone from 0.90 to 0.16, and the
+   * scout stopped looking. Here both answers carry the same total weight, so a
+   * score says "better or worse than the usual link".
+   */
+  trainBalanced(f: number[], label: boolean): void {
+    if (f.length === 0) return;
+    this.share += ((label ? 1 : 0) - this.share) * 0.01;
+    const share = Math.max(0.05, Math.min(0.95, this.share));
+    this.train(f, label, label ? 0.5 / share : 0.5 / (1 - share));
+  }
+
   toJSON(): StoredModel {
     // Two bytes per weight: a thousandth is far finer than the model needs.
     const b = Buffer.alloc(DIM * 2);
     for (let i = 0; i < DIM; i++) b.writeInt16LE(Math.round(this.weights[i] * 1000), i * 2);
-    return { w: b.toString('base64'), b: this.bias, n: this.seen };
+    return { w: b.toString('base64'), b: this.bias, n: this.seen, s: this.share };
   }
 
   static from(raw: StoredModel | null | undefined): OnlineModel | null {
@@ -78,11 +95,11 @@ export class OnlineModel {
     const w = new Float32Array(DIM);
     for (let i = 0; i < DIM; i++) w[i] = b.readInt16LE(i * 2) / 1000;
     if (!Number.isFinite(raw.b)) return null;
-    return new OnlineModel(w, raw.b, raw.n || 0);
+    return new OnlineModel(w, raw.b, raw.n || 0, Number.isFinite(raw.s) ? raw.s : undefined);
   }
 }
 
-export interface StoredModel { w: string; b: number; n: number }
+export interface StoredModel { w: string; b: number; n: number; s?: number }
 
 // ── Which link leads to the events? ──────────────────────────────────────────
 // What the model starts out knowing. Everything after this it learned itself.

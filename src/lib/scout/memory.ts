@@ -8,6 +8,13 @@ import { cacheGet, cacheIncr, cacheSet } from '@/lib/serverCache';
 import { OnlineModel, seedLinkModel, type StoredModel } from './model';
 import { seedSense, TopicModel } from './topic';
 
+/**
+ * Which way of finding events a "nothing here" was reached with. Raise it when the
+ * scout learns to look better: every town it gave up on is then due once more.
+ */
+export const METHOD = 2;
+const DIARY_DAYS = 30;
+
 const TTL_S = 180 * 24 * 60 * 60;
 const STATE_KEY = 'nova:scout:state:v1';
 export const SHARDS = 64;
@@ -24,7 +31,12 @@ export interface SiteMemory {
   f: number;
   /** Commons file names of photos of the town; [] = looked, has none. */
   p?: string[];
+  /** The METHOD of the last visit. */
+  m?: number;
 }
+
+/** One day's work, kept so that getting better (or worse) can be seen. */
+export interface Day { day: string; visits: number; productive: number; written: number; lessons: number; marks?: number | null; wrong?: number | null }
 
 export interface Totals { visits: number; productive: number; events: number; written: number; runs: number }
 
@@ -38,30 +50,42 @@ export interface ScoutState {
   shard: number;
   /** Where re-reading its own entries left off. */
   recheck: string;
+  diary: Day[];
+  /** Real events from town websites, kept back to test it with (exam.ts). */
+  exam: string[];
+  /** Where checking stored events left off (check.ts). */
+  check: string;
 }
 
 interface StoredState {
   link: StoredModel; topic: Record<string, StoredModel>; sense: StoredModel;
   countries: Record<string, [number, number]>; totals: Totals; shard: number; recheck?: string;
+  method?: number; diary?: Day[]; exam?: string[]; check?: string;
 }
 
 export async function loadState(): Promise<ScoutState> {
   const raw = await cacheGet<StoredState>(STATE_KEY);
+  // What an older method learned about links and countries is not worth keeping:
+  // it was learned from pages it never opened.
+  const current = raw?.method === METHOD;
   return {
-    link: OnlineModel.from(raw?.link) ?? seedLinkModel(),
+    link: (current ? OnlineModel.from(raw?.link) : null) ?? seedLinkModel(),
     topic: TopicModel.from(raw?.topic),
     sense: OnlineModel.from(raw?.sense) ?? seedSense(),
-    countries: raw?.countries ?? {},
+    countries: (current ? raw?.countries : null) ?? {},
     totals: { visits: 0, productive: 0, events: 0, written: 0, runs: 0, ...raw?.totals },
     shard: Number.isInteger(raw?.shard) ? raw!.shard % SHARDS : 0,
     recheck: raw?.recheck ?? '',
+    diary: raw?.diary ?? [],
+    exam: raw?.exam ?? [],
+    check: raw?.check ?? '',
   };
 }
 
 export async function saveState(s: ScoutState): Promise<void> {
   await cacheSet(STATE_KEY, {
     link: s.link.toJSON(), topic: s.topic.toJSON(), sense: s.sense.toJSON(),
-    countries: s.countries, totals: s.totals, shard: s.shard, recheck: s.recheck,
+    countries: s.countries, totals: s.totals, shard: s.shard, recheck: s.recheck, method: METHOD, diary: s.diary, exam: s.exam, check: s.check,
   } satisfies StoredState, TTL_S);
 }
 
@@ -69,6 +93,13 @@ export function shardOf(website: string): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < website.length; i++) { h ^= website.charCodeAt(i); h = Math.imul(h, 0x01000193); }
   return (h >>> 0) % SHARDS;
+}
+
+/** Adds a run to today's line of the diary. */
+export function writeDiary(diary: Day[], day: string, run: Omit<Day, 'day'>): Day[] {
+  const last = diary.at(-1)?.day === day ? diary.at(-1)! : { day, visits: 0, productive: 0, written: 0, lessons: 0 };
+  const now: Day = { day, visits: last.visits + run.visits, productive: last.productive + run.productive, written: last.written + run.written, lessons: last.lessons + run.lessons, marks: run.marks ?? last.marks, wrong: run.wrong ?? last.wrong };
+  return [...diary.filter(d => d.day !== day), now].slice(-DIARY_DAYS);
 }
 
 export type Shard = Record<string, SiteMemory>;
@@ -89,9 +120,9 @@ export const hours = (at = Date.now()) => Math.floor(at / HOUR);
 
 /** When to look again: soon where there was something, later and later where not. */
 export function remember(old: SiteMemory | undefined, r: { source?: string; events: number; reachable: boolean }, now = hours()): SiteMemory {
-  if (r.events > 0) return { ...old, u: r.source, y: r.events, f: 0, next: now + 3 * 24 };
-  const f = (old?.f ?? 0) + 1;
+  if (r.events > 0) return { ...old, u: r.source, y: r.events, f: 0, next: now + 3 * 24, m: METHOD };
+  const f = (old?.m === METHOD || old?.u ? old?.f ?? 0 : 0) + 1;
   const days = Math.min(90, (r.reachable ? 10 : 14) * 2 ** Math.min(3, f - 1));
   // A calendar page that was once good is kept through one empty visit.
-  return { ...old, u: f >= 2 ? undefined : old?.u, y: 0, f, next: now + (old?.u && f === 1 ? 4 : days) * 24 };
+  return { ...old, u: f >= 2 ? undefined : old?.u, y: 0, f, m: METHOD, next: now + (old?.u && f === 1 ? 4 : days) * 24 };
 }

@@ -33,7 +33,11 @@ export interface VisitResult {
 
 const PAGES_PER_VISIT = 5;
 const ENOUGH = 3;
-const MIN_SCORE = 0.12;
+const MIN_SCORE = 0.25;
+// The best links are opened even when the model doubts them all: a scout that
+// never checks its doubts can never find out that they were wrong.
+const ALWAYS_TRY = 2;
+const HOPELESS = 0.04;
 // Portals some town addresses now lead to: their events are not the town's.
 const PORTAL = /(?:^|\.)(?:gem2go\.info|facebook\.com|instagram\.com|google\.[a-z.]+|wikipedia\.org|tiscover\.at)$/i;
 const NOT_A_PAGE = /\.(?:pdf|docx?|xlsx?|zip|jpe?g|png|gif|webp|mp[34]|avi|rss|xml|json)(?:$|\?)/i;
@@ -46,6 +50,19 @@ const site = (host: string) => {
   const deep = parts.length > 2 && parts[parts.length - 2].length <= 3;
   return parts.slice(deep ? -3 : -2).join('.');
 };
+
+/** The same page under its other addresses: with www, with http, with a slash. */
+const pageKey = (url: string) => url.replace(/^https?:\/\/(?:www\.)?/i, '').replace(/#.*$/, '').replace(/\/(?:index\.(?:php|html?))?$/i, '');
+
+/** The address again with www added or dropped, over https: old lists go stale. */
+export function otherAddress(website: string): string | null {
+  try {
+    const u = new URL(website);
+    u.protocol = 'https:';
+    u.hostname = u.hostname.startsWith('www.') ? u.hostname.slice(4) : `www.${u.hostname}`;
+    return u.toString();
+  } catch { return null; }
+}
 
 interface Link { url: string; f: number[]; score: number }
 
@@ -62,7 +79,7 @@ function linksOn(page: Page, model: OnlineModel, seen: Set<string>): Link[] {
     if (!/^https?:$/.test(u.protocol) || site(u.hostname) !== home) continue;
     u.hash = '';
     const url = u.toString();
-    if (seen.has(url) || ENDLESS.test(url) || url.length > 300) continue;
+    if (seen.has(pageKey(url)) || ENDLESS.test(url) || url.length > 300) continue;
     const text = decodeEntities(`${a.text} ${a.getAttribute('title') ?? ''}`).replace(/\s+/g, ' ').trim().slice(0, 120);
     const f = linkFeatures(url, text);
     const score = f.length ? model.score(f) : 0;
@@ -105,15 +122,15 @@ export async function visitSite(input: VisitInput, model: OnlineModel): Promise<
   let robots: Robots = () => true;
 
   const open = async (url: string): Promise<Page | null> => {
-    if (result.pages >= PAGES_PER_VISIT || seen.has(url)) return null;
-    seen.add(url);
+    if (result.pages >= PAGES_PER_VISIT || seen.has(pageKey(url))) return null;
+    seen.add(pageKey(url));
     const u = new URL(url);
     if (!robots(u.pathname + u.search)) return null;
     result.pages++;
     const page = await getPage(url);
     if (!page || PORTAL.test(new URL(page.url).hostname)) return null;
     result.reachable = true;
-    seen.add(page.url);
+    seen.add(pageKey(page.url));
     return page;
   };
   const read = (page: Page, strict = false) => readAnyEvents(page, today, country, {
@@ -134,21 +151,30 @@ export async function visitSite(input: VisitInput, model: OnlineModel): Promise<
     if (result.events.length > 0) return result;
   }
 
-  const home = await open(input.website);
+  let home = await open(input.website);
+  const other = !home && !result.reachable && robots('/') ? otherAddress(input.website) : null;
+  if (other) {
+    // Its rules are asked for again: this is a different host.
+    robots = await getRobots(new URL(other).origin);
+    seen.delete(pageKey(other));
+    home = await open(other);
+  }
   if (!home) return result;
 
   // The home page's own teaser list is a last resort, so it is read but does
   // not end the search.
   const teaser = read(home, true);
   let queue = linksOn(home, model, seen);
+  let tried = 0;
   while (queue.length && result.events.length < ENOUGH && result.pages < PAGES_PER_VISIT) {
     const link = queue.shift()!;
-    if (link.score < MIN_SCORE) break;
+    if (link.score < (tried < ALWAYS_TRY ? HOPELESS : MIN_SCORE)) break;
+    tried++;
     const page = await open(link.url);
     if (!page) continue;
     const events = read(page);
     // The lesson: did this link lead to events? This is what it learns from.
-    model.train(link.f, events.length >= 2);
+    model.trainBalanced(link.f, events.length >= 2);
     result.lessons++;
     keep(events, link.url);
     if (events.length < ENOUGH) {

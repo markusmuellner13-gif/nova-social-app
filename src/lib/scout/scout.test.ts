@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { findDates } from './dates';
 import { features, linkFeatures, OnlineModel, seedLinkModel } from './model';
-import { isNotAnEvent, isOnlyDayWords, TopicModel } from './topic';
+import { isCancelled, isNotAnEvent, isOnlyDayWords, seedSense, TopicModel } from './topic';
 import { readEventBlocks, readIcs } from './readEvents';
 import { parseRobots } from './web';
-import { remember, shardOf, SHARDS } from './memory';
-import { dropRoutine, dropSharedPictures, guessRate, priority } from './run';
+import { METHOD, remember, shardOf, SHARDS, writeDiary } from './memory';
+import { judge, moveTo } from './check';
+import { gotWorse, isExamQuestion, mayReject, wronglyRejected } from './exam';
+import { otherAddress } from './visit';
+import { confidence, daysAhead, dropRoutine, dropSharedPictures, fitting, guessRate, priority } from './run';
 import { scoutTowns } from './towns';
 
 const today = '2026-12-28';
@@ -49,7 +52,8 @@ describe('reading a page', () => {
 describe('what is not an event', () => {
   it.each(['Restmüll', 'Gemeinderatssitzung', 'Alle anzeigen', 'Wybierz kategorię', '[email protected]', 'Vast inloopspreekuur', 'Brielle - Thoelaverweg 1, Jumbo', 'Special Events', 'Papier', 'Sklo', 'avvisi', 'Gennaio 2027', 'november január', 'Dança', 'Saúde e bem-estar', "Mayor's Court", 'Veranstaltungskalender', 'Prerušenie distribúcie elektriny',
     '3 eventos 3', '0 wydarzenia, 1', 'Просмотров: 3981', '23 декабря — День Дальней авиации ВВС России', '6 genmercoledì', 'El municipio', 'vietor', 'Kulturní dům OBSAZENO', 'HORARIO BIBLIOTECA MUNICIPAL',
-    'Maakuntahallituksen kokous', '2026. -i képviselő-testületi ülés', 'Nessun Evento in Programma', 'Good Friday (Holiday)', 'Closed to the Public - Year-end', 'ŠTRVTOK / CSÜTÖRTÖK', 'Altöl-Annahme', 'Kliknij, aby przejść wydarzeń z dnia Sty 7'])('%s', t => expect(isNotAnEvent(t)).toBe(true));
+    'Maakuntahallituksen kokous', '2026. -i képviselő-testületi ülés', 'Nessun Evento in Programma', 'Good Friday (Holiday)', 'Closed to the Public - Year-end', 'ŠTRVTOK / CSÜTÖRTÖK', 'Altöl-Annahme', 'Kliknij, aby przejść wydarzeń z dnia Sty 7',
+    'OGŁOSZENIE o zamiarze', 'Drobečková navigace', 'Eventos', 'Dzisiaj', '52 247 чел', 'Séance du conseil 19h Février', 'Møte Formannskapet', 'Mattino - Molto nuvoloso', 'BMO Branch Manager'])('%s', t => expect(isNotAnEvent(t)).toBe(true));
   it.each(['Christmas market', 'Jazz im Schlosspark', 'Fête de la musique', 'Tennis court opening party', 'Biathlon World Cup 2027 - Einzel Frauen', 'Dança Contemporânea', 'Mayfest', 'Tombola letteraria', 'Parkrun Pruszków', 'Maibaumaufstellen',
     '3 Tenors in Concert', 'Hasičský ples', '11.1. Bingo', '1. Abendveranstaltung des LCC', 'Kolmen kopla tanssit', 'Wochenmarkt Sulzburg', '5 минут до Нового года — концерт'])('%s is one', t => expect(isNotAnEvent(t)).toBe(false));
   it('an old year in the title gives an old article away', () => {
@@ -76,6 +80,21 @@ describe('learning', () => {
     expect(m.score(f)).toBeGreaterThan(before + 0.2);
     expect(OnlineModel.from(m.toJSON())!.score(f)).toBeCloseTo(m.score(f), 2);
   });
+  it('keeps believing in event links although most links lead nowhere', () => {
+    // The ratio seen on real town sites: about one opened link in eight has events.
+    const plain = seedLinkModel(), m = seedLinkModel();
+    const pages = ['Kultur', 'Vereine', 'Tourismus', 'Events', 'Freizeit', 'Leben', 'Aktuelles', 'Gemeinde'];
+    for (let i = 0; i < 4000; i++) {
+      const w = pages[i % 8], f = linkFeatures(`/${w}`, w), hit = w === 'Events' && i % 16 < 8;
+      plain.train(f, hit); m.trainBalanced(f, hit);
+    }
+    const s = (x: OnlineModel, w: string) => x.score(linkFeatures(`/${w}`, w));
+    expect(s(m, 'Events')).toBeGreaterThan(0.7);
+    expect(s(m, 'Events')).toBeGreaterThan(s(plain, 'Events'));
+    expect(s(m, 'Vereine')).toBeLessThan(0.1);
+    expect(OnlineModel.from(m.toJSON())!.share).toBeCloseTo(m.share, 5);
+  });
+  it('starts out confident about event links', () => expect(confidence(seedLinkModel())).toBeGreaterThan(0.7));
   it('rejects a damaged stored model', () => expect(OnlineModel.from({ w: 'AAAA', b: 0, n: 1 })).toBeNull());
   it('classifies and learns topics', () => {
     const t = new TopicModel();
@@ -84,6 +103,54 @@ describe('learning', () => {
     expect(t.classify('Blorptag')).toBe('sports');
   });
   it('gives no features to an empty title', () => expect(features('')).toEqual([]));
+});
+
+describe('checking stored events', () => {
+  const ask = (html: string, title = 'Neujahrskonzert der Kapelle') => judge(html, { title, date: '2027-01-02' }, today).is;
+  const ld = (...dates: string[]) => dates.map(d => `<script type="application/ld+json">{"@type":"Event","name":"Neujahrskonzert der Kapelle","startDate":"${d}","location":{"name":"Saal"}}</script>`).join('') + '<h1>Neujahrskonzert der Kapelle</h1>';
+  it('confirms what is still there', () => expect(ask('<h1>Neujahrskonzert der Kapelle</h1><p>2.1.2027</p>')).toBe('confirmed'));
+  it('believes "cancelled" only right at the title', () => {
+    expect(ask('<h1>ABGESAGT: Neujahrskonzert der Kapelle</h1>')).toBe('cancelled');
+    expect(ask('<h1>Neujahrskonzert der Kapelle</h1><p>Der Vorverkauf laeuft gut. Bei Schlechtwetter wird abgesagt</p>')).toBe('confirmed');
+    expect(ask('<li>Neujahrskonzert der Kapelle</li><li>Abgesagt: Ball</li><p>Karten für das Neujahrskonzert der Kapelle gibt es im Rathaus und beim Verein</p>')).toBe('confirmed');
+  });
+  it('never drops an event because its page is gone or different', () => {
+    expect(ask('<h1>404</h1>')).toBe('unsure');
+    expect(ask(ld('2027-01-09', '2027-01-16'))).toBe('unsure');
+  });
+  it('follows one new date in published data', () => {
+    expect(judge(ld('2027-01-09T19:30'), { title: 'Neujahrskonzert der Kapelle', date: '2027-01-02' }, today)).toEqual({ is: 'moved', date: '2027-01-09', time: '19:30' });
+    expect(ask(ld('2027-01-02'))).toBe('confirmed');
+    // Only its next session is published, the one we hold is further down the page.
+    expect(ask(`${ld('2027-01-09')}<p>Weitere Termine: 02.01.2027</p>`)).toBe('confirmed');
+    expect(judge(ld('2027-01-09').replaceAll('Neujahrskonzert der Kapelle', 'Pilates Kurs'), { title: 'Pilates Kurs', date: '2027-01-16' }, today).is).toBe('unsure');
+    const p = moveTo({ caption: 'x\n📅 Saturday, 2 January 2027', eventDate: 'Saturday, 2 January 2027', eventDateRaw: '2027-01-02' } as never, '2027-01-09', '19:30');
+    expect([p.eventDateRaw, p.caption]).toEqual(['2027-01-09', 'x\n📅 Saturday, 9 January 2027 · 19:30']);
+  });
+  it('knows the word in many languages', () => {
+    for (const t of ['Konzert ABGESAGT', 'CANCELLED - Fun Run', 'Zrušeno: ples', 'Concert annulé', 'ANNULLATO Mercatino', 'Koncert odwołany', 'Inställt: julmarknad']) expect(isCancelled(t), t).toBe(true);
+    for (const t of ['Neujahrskonzert', 'Jazz Night', 'Annual Fair', 'Festa annuale']) expect(isCancelled(t), t).toBe(false);
+  });
+});
+
+describe('exam', () => {
+  const real = Array.from({ length: 100 }, (_, i) => `Konzert Nummer${i} Kirchplatz`);
+  it('may not reject until it has proved itself', () => {
+    expect(mayReject(wronglyRejected(seedSense(), real.slice(0, 10)))).toBe(false);
+    expect(mayReject(wronglyRejected(seedSense(), real))).toBe(true);
+  });
+  it('loses the right to reject once it throws out real events', () => {
+    const bad = seedSense();
+    for (let i = 0; i < 4000; i++) bad.train(features(real[i % 100]), false);
+    expect(wronglyRejected(bad, real)).toBeGreaterThan(0.9);
+    expect(mayReject(wronglyRejected(bad, real))).toBe(false);
+  });
+  it('keeps about a fifth back, always the same ones', () => {
+    const n = real.filter(isExamQuestion).length;
+    expect(n).toBeGreaterThan(5); expect(n).toBeLessThan(40);
+    expect(isExamQuestion('Jazz Night')).toBe(isExamQuestion(' jazz night '));
+  });
+  it('notices a lesson that made it worse', () => expect([gotWorse(0.8, 0.7), gotWorse(0.8, 0.79), gotWorse(null, 0.1)]).toEqual([true, false, false]));
 });
 
 describe('manners', () => {
@@ -106,6 +173,30 @@ describe('memory', () => {
     const twice = remember(once, { events: 0, reachable: true }, 3000);
     expect(twice.u).toBeUndefined();
     expect(twice.next - 3000).toBeGreaterThan(once.next - 2000);
+  });
+  it('gives a town it dismissed the old way another chance, but not one it knows is good', () => {
+    const town = { city: 'A', country: 'Austria', lat: 48, lng: 16, website: 'https://a.example', people: 5000 };
+    expect(priority(town, { next: 9999, y: 0 }, 0.5, false, 100, 0.5)).toBeGreaterThan(0);
+    expect(priority(town, { next: 9999, y: 0, m: METHOD }, 0.5, false, 100, 0.5)).toBe(-1);
+    expect(priority(town, { next: 9999, y: 4 }, 0.5, false, 100, 0.5)).toBe(-1);
+    expect(remember({ next: 0, y: 0, f: 4 }, { events: 0, reachable: true }, 0)).toMatchObject({ f: 1, m: METHOD });
+  });
+  it('fills a nearly full table with what comes first, and always refreshes', () => {
+    expect([daysAhead(30_000), daysAhead(3_000), daysAhead(0)]).toEqual([200, 45, 21]);
+    const rows = ['a', 'b', 'c', 'd'].map(id => ({ id }));
+    expect(fitting(rows, new Set(['c']), 1).map(r => r.id)).toEqual(['a', 'c']);
+    expect(fitting(rows, new Set(['c']), -5).map(r => r.id)).toEqual(['c']);
+  });
+  it('keeps one diary line per day', () => {
+    const run = { visits: 10, productive: 2, written: 5, lessons: 9 };
+    const two = writeDiary(writeDiary([], '2026-12-30', run), '2026-12-30', run);
+    expect(two).toEqual([{ day: '2026-12-30', visits: 20, productive: 4, written: 10, lessons: 18 }]);
+    expect(writeDiary(two, '2026-12-31', run)).toHaveLength(2);
+  });
+  it('tries a dead address with and without www', () => {
+    expect(otherAddress('http://www.town.example/x')).toBe('https://town.example/x');
+    expect(otherAddress('http://town.example')).toBe('https://www.town.example/');
+    expect(otherAddress('nonsense')).toBeNull();
   });
   it('puts every site in a group', () => expect(shardOf('https://a.example')).toBeLessThan(SHARDS));
   const town = { city: 'A', country: 'Austria', lat: 48, lng: 16, website: 'https://a.example', people: 5000 };
