@@ -23,14 +23,12 @@
    Chrome, and 0 everywhere else.
 
    iPhone: the home indicator is a 5pt pill that ends 13pt off the edge, but the
-   inset reports 34pt. Label glyphs start ~4px above their box, so 10px puts the
-   text just clear of the pill instead of floating 20px above it. */
+   inset reports 34pt. 14px puts the labels just clear of the pill instead of
+   floating 20px above it. */
 :root {
   --nova-inset-b: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
-  --nova-nav-pad: max(calc(var(--nova-inset-b) - 24px), 2px);
+  --nova-nav-pad: max(calc(var(--nova-inset-b) - 20px), 2px);
   --nova-bar-h: 49px;
-  /* Set by useDeviceFrame: how far the viewport stops short of the glass. */
-  --nova-vgap: 0px;
 }
 /* Android's bar is real buttons (48px) or a gesture handle (~16-24px): stay
    clear of the icons themselves, take back only the empty margin above them. */
@@ -46,10 +44,16 @@ html[data-os='android'] {
   :root { --nova-bar-h: 54px; }
 }
 
-.app-frame { bottom: calc(-1 * var(--nova-vgap)) !important; }
-/* The transform makes the frame the containing block for every fixed overlay
-   inside it (nav, sheets, maps), so all of them reach the real bottom too. */
-html[data-vgap] .app-frame { transform: translateZ(0); }
+/* iOS 26+ opens a home-screen app one status bar too short (WebKit bug 301108)
+   and paints nothing in the strip that is left. A page as tall as the screen
+   makes it hand over the full height; every fixed element then reaches the real
+   bottom by itself. !important: <html> carries an inline height for the rest.
+   Only there — in a Safari tab 100vh would run underneath the toolbar. */
+@media (display-mode: standalone) {
+  @supports (-webkit-touch-callout: none) {
+    html { height: 100vh !important; }
+  }
+}
 
 * {
   box-sizing: border-box;

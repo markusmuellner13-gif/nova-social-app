@@ -119,7 +119,8 @@ export async function getPosition(opts: GeoOptions = {}): Promise<GeoFix | null>
  */
 export function watchPosition(
   onFix: (fix: GeoFix) => void,
-  onError?: () => void,
+  /** `denied`: the user said no, as opposed to no signal. */
+  onError?: (denied?: boolean) => void,
   opts: GeoOptions = {},
 ): GeoWatch {
   const { enableHighAccuracy = true, timeout = 12_000, maximumAge = 2000 } = opts;
@@ -130,7 +131,7 @@ export function watchPosition(
     void (async () => {
       const plugin = await loadPlugin(() => import('@capacitor/geolocation'));
       if (!plugin || cancelled) { if (!plugin) onError?.(); return; }
-      if (!(await ensureLocationPermission())) { onError?.(); return; }
+      if (!(await ensureLocationPermission())) { onError?.(true); return; }
       try {
         const id = await plugin.Geolocation.watchPosition(
           { enableHighAccuracy, timeout, maximumAge },
@@ -172,7 +173,7 @@ export function watchPosition(
 
   const webId = navigator.geolocation.watchPosition(
     p => { if (!cancelled) onFix({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }); },
-    () => { if (!cancelled) onError?.(); },
+    e => { if (!cancelled) onError?.(e.code === e.PERMISSION_DENIED); },
     { enableHighAccuracy, timeout, maximumAge },
   );
 

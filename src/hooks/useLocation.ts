@@ -4,16 +4,19 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { LocationState } from '@/types';
 import { getPosition, watchPosition, geolocationAvailable, ensureLocationPermission, checkLocationPermission, type GeoWatch } from '@/lib/geolocate';
 import { geocodeWaitMs, metresBetween, shouldCommit, shouldSwitchCity, type LivePoint } from '@/lib/liveLocation';
-import { clearManual, gpsWorkedBefore, isManualLocation, manualPickLapsed, markManual, noteGpsWorks } from '@/lib/locationMode';
+import { clearManual, gpsWorkedBefore, isManualLocation, locationAnsweredRecently, manualPickLapsed, markManual, noteGpsWorks, noteLocationAnswer } from '@/lib/locationMode';
 import { lookupPlace } from '@/lib/lookupPlace';
 import type { ResolvedPlace } from '@/lib/placeKind';
 import { isNative } from '@/lib/native';
+import { isIosHomeScreenApp } from '@/lib/deviceFrame';
 
 type PermissionStatus = 'loading' | 'granted' | 'denied' | 'prompt';
 
 interface UseLocationReturn {
   location: LocationState | null;
   permission: PermissionStatus;
+  /** Showing the last known place without following, so as not to ask again. */
+  paused: boolean;
   /** Follow the device. Resolves false when no position could be obtained. */
   requestLocation: () => Promise<boolean>;
   setLocationEnabled: (enabled: boolean) => void;
@@ -61,9 +64,18 @@ async function gpsAllowed(): Promise<boolean> {
   return gpsWorkedBefore();
 }
 
+/** Would reading the position now bring up a dialog the user has only just answered? */
+async function wouldAskAgain(): Promise<boolean> {
+  if (isNative() || !isIosHomeScreenApp() || !locationAnsweredRecently()) return false;
+  try {
+    return (await navigator.permissions.query({ name: 'geolocation' })).state !== 'granted';
+  } catch { return true; }
+}
+
 export function useLocation(): UseLocationReturn {
   const [location, setLocation] = useState<LocationState | null>(null);
   const [permission, setPermission] = useState<PermissionStatus>('loading');
+  const [paused, setPaused] = useState(false);
   // Bumped whenever the manual/GPS mode flips, so the live watch re-evaluates.
   const [modeTick, setModeTick] = useState(0);
 
@@ -75,6 +87,7 @@ export function useLocation(): UseLocationReturn {
   // Where the shown town was last confirmed, and the town waiting to replace it.
   const cityAnchorRef = useRef<LivePoint | null>(null);
   const pendingRef   = useRef<{ place: ResolvedPlace; since: number } | null>(null);
+  const answeredRef  = useRef(0);
   const speedRef     = useRef<{ kmh: number; at: number; point: LivePoint } | null>(null);
   const arrivingRef  = useRef(true);
   const busyRef      = useRef(false);
@@ -159,7 +172,11 @@ export function useLocation(): UseLocationReturn {
   const onFix = useCallback((fix: LivePoint) => {
     if (isManualLocation()) return;
     const now = Date.now();
-    noteGpsWorks(true);
+    if (now - answeredRef.current > 30_000) {
+      answeredRef.current = now;
+      noteGpsWorks(true);
+      noteLocationAnswer();
+    }
 
     const s = speedRef.current;
     if (!s) speedRef.current = { kmh: 0, at: now, point: fix };
@@ -212,7 +229,7 @@ export function useLocation(): UseLocationReturn {
       if (cached && isManualLocation()) {
         // A city picked by hand earlier today stays; one from yesterday gives
         // way to where the user is now — if we are able to find out.
-        if (manualPickLapsed() && await gpsAllowed() && await oneFix(false)) {
+        if (manualPickLapsed() && !(await wouldAskAgain()) && await gpsAllowed() && await oneFix(false)) {
           if (!cancelled) setPermission('granted');
           return;
         }
@@ -228,6 +245,9 @@ export function useLocation(): UseLocationReturn {
         shownRef.current = cached;
         cityAnchorRef.current = { lat: cached.lat, lng: cached.lng };
         setLocation({ ...cached, live: false });
+        const hold = await wouldAskAgain();
+        if (cancelled) return;
+        setPaused(hold);
         setPermission('granted');
         return;
       }
@@ -264,9 +284,11 @@ export function useLocation(): UseLocationReturn {
     const ok = (await ensureLocationPermission()) && await oneFix(true);
     if (!ok) {
       noteGpsWorks(false);
+      answeredRef.current = 0;
       if (!wasManual) setPermission('denied');
       return false;
     }
+    setPaused(false);
     setPermission('granted');
     setModeTick(t => t + 1);
     return true;
@@ -306,14 +328,30 @@ export function useLocation(): UseLocationReturn {
     return () => clearTimeout(t);
   }, [resolving]);
 
+  // Paused, and the app was left open in the background past the quiet period.
   useEffect(() => {
-    if (permission !== 'granted' || !enabled || !geolocationAvailable()) return;
+    if (!paused) return;
+    const check = () => {
+      if (document.visibilityState === 'visible' && !locationAnsweredRecently()) setPaused(false);
+    };
+    document.addEventListener('visibilitychange', check);
+    return () => document.removeEventListener('visibilitychange', check);
+  }, [paused]);
+
+  useEffect(() => {
+    if (permission !== 'granted' || !enabled || paused || !geolocationAvailable()) return;
     let watch: GeoWatch | null = null;
     let hiddenAt = 0;
 
+    // "Don't allow": leave them alone for a while instead of asking next launch.
+    const onRefused = (denied?: boolean) => {
+      if (!denied) return;
+      noteLocationAnswer();
+      setPaused(true);
+    };
     const start = () => {
       if (watch || isManualLocation() || document.visibilityState !== 'visible') return;
-      watch = watchPosition(onFix, undefined, { enableHighAccuracy: true, maximumAge: 5_000, timeout: 30_000 });
+      watch = watchPosition(onFix, onRefused, { enableHighAccuracy: true, maximumAge: 5_000, timeout: 30_000 });
     };
     const stop = () => { watch?.clear(); watch = null; };
     const onVisibility = () => {
@@ -342,7 +380,7 @@ export function useLocation(): UseLocationReturn {
       if (timerRef.current) clearTimeout(timerRef.current);
       stop();
     };
-  }, [permission, modeTick, enabled, onFix, oneFix]);
+  }, [permission, modeTick, enabled, paused, onFix, oneFix]);
 
-  return { location, permission: resolving ? 'loading' : permission, requestLocation, setLocationEnabled, setManualLocation };
+  return { location, permission: resolving ? 'loading' : permission, paused: paused && !!location && location.live !== true && !isManualLocation(), requestLocation, setLocationEnabled, setManualLocation };
 }

@@ -32,7 +32,11 @@ export const metadata: Metadata = {
   },
   appleWebApp: {
     capable: true,
-    statusBarStyle: 'black-translucent',
+    // Not 'black-translucent': that is what triggers the iOS 26 bug where the app
+    // ends a status bar short of the screen (WebKit 301108). iOS reads this when
+    // the icon is ADDED, so existing icons keep the old style — globals.css
+    // handles those.
+    statusBarStyle: 'black',
     title: 'Nova',
   },
   openGraph: {

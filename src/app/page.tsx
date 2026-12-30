@@ -68,7 +68,7 @@ function AppShell() {
   const [showNotifications,  setShowNotifications]   = useState(false);
 
   useDeviceFrame();
-  const { location, permission, requestLocation, setManualLocation } = useLocation();
+  const { location, permission, paused, requestLocation, setManualLocation } = useLocation();
   const handleSplashComplete = useCallback(() => setSplashDone(true), []);
 
   // Register the service worker once. Safe no-op when unsupported.
@@ -283,7 +283,10 @@ function AppShell() {
   if (!state.hasOnboarded) return <>{<Onboarding onRequestLocation={requestLocation} locationGranted={permission === 'granted'} />}{splash}</>;
 
   const tabProps: Record<Tab, () => ReactNode> = {
-    feed:    () => <Feed onOpenLocationPrompt={openers.location} onOpenCityExplorer={openers.city} onOpenNotifications={openers.notifications} locationLoading={permission === 'loading'} />,
+    feed:    () => <Feed onOpenLocationPrompt={openers.location} onOpenCityExplorer={openers.city} onOpenNotifications={openers.notifications} locationPaused={paused} onUpdateLocation={requestLocation}
+      // Known here but not yet mirrored into the context: still loading, or the
+      // first request would go out for a guessed city and be thrown away.
+      locationLoading={permission === 'loading' || (!!location?.city && location.enabled && !state.location?.city)} />,
     explore: () => <Explore />,
     faraway: () => <FarAway />,
     groups:  () => <Groups onOpenAuth={openers.auth} />,

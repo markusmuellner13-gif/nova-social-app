@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import { ApiPost, dedupePosts, dropExpired, withDistance, haversineKm } from '@/lib/sources/shared';
 import { finalizePhotos } from '@/lib/sources/venuePhoto';
 import { resolveRequestGeo } from '@/lib/sources/geocode';
@@ -26,6 +26,17 @@ export const maxDuration = 60;
 // the same edge-cache entry. Events stay fresh (4 min), places cache longer.
 const EVENT_CACHE = { 'Cache-Control': 'public, s-maxage=240, stale-while-revalidate=900' };
 const PLACE_CACHE = { 'Cache-Control': 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=3600' };
+
+// Pages answered from Redis or our database: the browser keeps nothing, but the
+// CDN next to the visitor holds the page for a minute and then refreshes it behind
+// the scenes, so opening the app again does not cross Europe for the same cards.
+// Not for the crons, which must always reach the function.
+function fastHeaders(source: 'HIT' | 'DB', internal: boolean): Record<string, string> {
+  return {
+    'Cache-Control': 'no-store', 'x-nova-cache': source,
+    ...(internal ? {} : { 'Vercel-CDN-Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300' }),
+  };
+}
 
 const VALID_CATEGORIES = new Set([
   'events','music','sports','art','fitness','food',
@@ -162,13 +173,13 @@ const PLACES_FIRST = new Set(['sightseeing', 'travel']);
  */
 async function placesFromDb(
   category: string, lat: number, lng: number, radius: number,
-  count: number, page: number, visiting: boolean, photoBudgetMs: number
+  count: number, page: number, visiting: boolean, photoBudgetMs: number, exact = false
 ): Promise<{ posts: ApiPost[]; hasMore: boolean; sufficient: boolean } | null> {
   if (!dbReadEnabled || (!lat && !lng)) return null;
   try {
     const rows = await queryEventsNear({
       lat, lng, radiusKm: Math.max(radius, 25), category,
-      afterIso: new Date().toISOString(), limit: count * 2, offset: page * count,
+      afterIso: new Date().toISOString(), limit: count * 2, offset: page * count, exact,
     });
     const places = mergeDuplicates(rows.filter(p => !p.isEvent)).merged;
     if (places.length === 0) return null;
@@ -367,7 +378,9 @@ async function resolveFeed(request: NextRequest, onPartial?: PartialSink) {
     // An empty page is only ever stored on purpose (EMPTY_TTL_S, a computed
     // "nothing here"), so it is served like any other hit.
     if (cached && Array.isArray(cached.posts)) {
-      return NextResponse.json({ ...cached, posts: withoutAdultOnly(cached.posts) }, { headers: { 'Cache-Control': 'no-store', 'x-nova-cache': 'HIT' } });
+      return NextResponse.json({ ...cached, posts: withoutAdultOnly(cached.posts) }, {
+        headers: cached.posts.length > 0 ? fastHeaders('HIT', isInternal) : { 'Cache-Control': 'no-store', 'x-nova-cache': 'HIT' },
+      });
     }
 
     // ── DB-first: serve from our OWN events DB when it has coverage here ──────
@@ -453,8 +466,9 @@ async function resolveFeed(request: NextRequest, onPartial?: PartialSink) {
               country: searchParams.get('country') || '',
               sources: ['db'], hasMore: rawHasMore,
             };
-            await cacheSet(key, payload, cacheTtl('feed', rawCatKey));
-            return NextResponse.json(payload, { headers: { 'Cache-Control': 'no-store', 'x-nova-cache': 'DB' } });
+            // Saved after the answer has gone out: nobody waits for a cache write.
+            after(() => cacheSet(key, payload, cacheTtl('feed', rawCatKey)));
+            return NextResponse.json(payload, { headers: fastHeaders('DB', isInternal) });
           }
         }
       } catch { /* DB read failed — fall back to live */ }
@@ -604,7 +618,7 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
     // Our own database first. Once a city has been fetched even once, this is
     // where its places come from — about a second instead of twenty, and it
     // keeps working when Overpass doesn't (which, measured, is often).
-    const dbFirst = await placesFromDb(category, lat, lng, radius, count, page, visiting, photoBudgetMs);
+    const dbFirst = await placesFromDb(category, lat, lng, radius, count, page, visiting, photoBudgetMs, isInternal);
     if (dbFirst?.sufficient) {
       return NextResponse.json(
         { posts: dbFirst.posts, city, country, sources: ['db'], hasMore: dbFirst.hasMore },

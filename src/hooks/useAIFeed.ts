@@ -11,9 +11,9 @@ import { isSnowSeason } from '@/lib/season';
 import { isManualLocation } from '@/lib/locationMode';
 
 // Cache settings — localStorage so reopening the app shows content instantly
-const EVENTS_TTL_MS    = 5  * 60 * 1000; // 5 min for events (change often)
-const SIGHTSEEING_TTL  = 30 * 60 * 1000; // 30 min for sightseeing (stable)
-const CACHE_PREFIX     = 'nova_feed_v6_';
+const CACHE_PREFIX     = 'nova_feed_v7_';
+// How old a saved feed may be and still be shown while the new one loads.
+const SAVED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // Radius tiers (km) — expand when current radius is exhausted; after the last
 // tier, widen the date window instead (next 60 days → next 180 days). The first
@@ -95,17 +95,13 @@ function cacheKey(city: string, category: string): string {
   return `${CACHE_PREFIX}${city.toLowerCase().replace(/\s+/g, '_')}_${category}`;
 }
 
-function ttl(category: string): number {
-  return category === 'sightseeing' ? SIGHTSEEING_TTL : EVENTS_TTL_MS;
-}
-
 function readCache(city: string, category: string): CacheEntry | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = localStorage.getItem(cacheKey(city, category));
     if (!raw) return null;
     const entry: CacheEntry = JSON.parse(raw);
-    if (Date.now() - entry.timestamp > ttl(category)) return null;
+    if (Date.now() - entry.timestamp > SAVED_MAX_AGE_MS) return null;
     return entry;
   } catch { return null; }
 }
@@ -286,7 +282,11 @@ interface UseAIFeedReturn {
   emptyReason: string | null;
 }
 
-export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
+/**
+ * `canReorder`: is the user still at the top of the feed? Only then may the saved
+ * feed be swapped for the new one; anybody already reading keeps their place.
+ */
+export function useAIFeed(location: LocationState | null, canReorder: () => boolean = () => true): UseAIFeedReturn {
   const [posts, setPosts]     = useState<Post[]>([]);
   const [loading, setLoading] = useState(false);
   const [hasMore, setHasMore] = useState(true);
@@ -298,8 +298,10 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
   const radiusTierRef = useRef(0);
   const daysTierRef   = useRef(0);
   const inFlightRef   = useRef(false);
-  const prevCityRef   = useRef<string | null>(null);
-  const categoryRef   = useRef<string>('events');
+  const categoryRef   = useRef<string>('discover');
+  // On screen is the feed saved last time, waiting for the new one.
+  const showingSavedRef = useRef(false);
+  const savedIdsRef     = useRef<Set<string>>(new Set());
   const refreshTimer  = useRef<ReturnType<typeof setInterval> | null>(null);
   const tourismFetchedRef = useRef<Set<string>>(new Set());
   const sponsoredFetchedRef = useRef<Set<string>>(new Set());
@@ -333,40 +335,24 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
     return () => clearInterval(timer);
   }, []);
 
-  // ── On location change: load cache or prepare for fresh fetch ─────────────
-  useEffect(() => {
-    const city = location?.city ?? null;
-    if (!city || city === prevCityRef.current) return;
-    prevCityRef.current = city;
-
-    const cat    = categoryRef.current;
-    const cached = readCache(city, cat);
-
-    if (cached && cached.posts.length > 0) {
-      // Restore only the user's own town; neighbours wait in the held buffer
-      // and come back in order once the own-town stream is exhausted, exactly
-      // as they would on a fresh load.
-      const [fresh, away] = splitLocal(filterExpired(cached.posts), userPlace(location));
-      resetBlend();
-      heldRef.current = away;
-      postsRef.current = fresh;
-      setPosts(fresh);
-      pageRef.current       = cached.page;
-      radiusTierRef.current = cached.radiusTier;
-      setHasMore(true);
-      // Stale-while-revalidate: silently refresh in background
-      void silentRefresh(city, location, cat);
-    } else {
-      setPosts([]);
-      pageRef.current       = 0;
-      radiusTierRef.current = 0;
-      daysTierRef.current   = 0;
-      nearbyStartRef.current = null;
-      setNearbyStartIndex(null);
-      setHasMore(true);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location?.city]);
+  // ── The feed from last time, at once ──────────────────────────────────────
+  // Called at the start of a load that has nothing on screen. The first answers
+  // then take its place. It used to be restored in an effect of its own, under the
+  // wrong category and wiped again by the reset that follows every city change, so
+  // opening the app always began with a blank feed.
+  function showSaved(city: string, category: string) {
+    if (postsRef.current.length > 0) return;
+    const entry = readCache(city, category);
+    if (!entry) return;
+    // Paid posts are fetched live, never replayed: their campaign may be over.
+    let saved = filterExpired(entry.posts).filter(p => !p.isSponsored);
+    if (category === 'discover') saved = splitLocal(saved, userPlace(location))[0];
+    if (saved.length === 0) return;
+    showingSavedRef.current = true;
+    savedIdsRef.current = new Set(saved.map(p => p.id));
+    postsRef.current = saved;
+    setPosts(saved);
+  }
 
   // The latest location, for timers and callbacks that outlive a render — the
   // 5-minute refresh below used to keep refreshing for wherever the user was
@@ -628,6 +614,26 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
     return added;
   }
 
+  /** The first new posts of a load that opened on the saved feed. */
+  function replaceSaved(head: Post[], city: string): number {
+    const fresh = mergeUnique([], head);
+    if (fresh.length === 0) return 0;   // offline or empty: the saved feed stays
+    showingSavedRef.current = false;
+    if (!canReorder()) return appendBlend(fresh, city);
+    const saved = savedIdsRef.current;
+    postsRef.current = fresh;
+    setPosts(prev => {
+      // Partner and tourism posts may have joined meanwhile: they are not saved ones.
+      const joined = prev.filter(p => !saved.has(p.id));
+      const next = mergeUnique(fresh, joined.filter(p => !p.isSponsored));
+      const paid = joined.filter(p => p.isSponsored);
+      const merged = paid.length ? [...next.slice(0, 2), ...paid, ...next.slice(2)] : next;
+      writeCache(city, 'discover', merged, 0, 0);
+      return merged;
+    });
+    return fresh.length;
+  }
+
   /** Move to the next phase/ring. Returns how many posts that released, or -1
    *  when there is nowhere left to go. */
   function advanceBlend(loc: LocationState | null, city: string): number {
@@ -682,6 +688,8 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
       const radius = blendRadius(loc);
       const phase = phaseRef.current;
       requests += batch.length;
+      const replacing = showingSavedRef.current;
+      const head: Post[] = [];
       await Promise.all(batch.map(async cat => {
         const page = catPageRef.current.get(cat) ?? 0;
         const data = await fetchFeedPage(loc, cat, page, radius, days, undefined, true);
@@ -706,13 +714,17 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
           // Nova Brain ranks each page ONCE, as it arrives, and it is appended
           // in that order. Re-ranking the whole list on every new page (what
           // the feed used to do) moved cards the user was already looking at.
-          added += appendBlend(ownVillageFirst(rankPosts(local, loc?.localKm ?? 20), user), city);
+          const ranked = ownVillageFirst(rankPosts(local, loc?.localKm ?? 20), user);
+          if (replacing) head.push(...ranked);   // swapped in together, once
+          else added += appendBlend(ranked, city);
         } else {
           // Own-town posts were already shown in the city phase; a ring page
           // only contributes the towns around it.
           added += appendBlend(user ? byDistance(away, user) : away, city);
         }
       }));
+      if (gen !== genRef.current) return;
+      if (replacing) added += replaceSaved(head, city);
 
       // Warm the next batch of this phase, so the next call is usually answered
       // from the buffer instead of the network.
@@ -745,6 +757,7 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
     const days   = DAYS_TIERS[daysTierRef.current] ?? DAYS_TIERS[DAYS_TIERS.length - 1];
 
     // ── Discover BLEND: own town first — all of it — then the towns around it ──
+    if (pageRef.current === 0 && location?.city) showSaved(location.city, cat);
     if (cat === 'discover') {
       if (blendStepRef.current === 0 && location?.city) {
         fetchTourismEvents(location.city, location, 'events');
@@ -768,7 +781,10 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
     if (pageRef.current === 0 && location?.city) fetchTourismEvents(location.city, location, cat);
 
     const merge = (newPosts: Post[], nextPage: number) => {
-      setPosts(prev => {
+      const swap = showingSavedRef.current && canReorder();
+      showingSavedRef.current = false;
+      setPosts(shown => {
+        const prev = swap ? shown.filter(p => !savedIdsRef.current.has(p.id)) : shown;
         // mergeUpgrade, not mergeUnique: on a streamed first page these same
         // posts are already on screen without their photos, and a plain unique
         // merge would treat the finished versions as duplicates and drop them.
@@ -790,7 +806,7 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
       // long before they're needed, so streaming them would buy nothing.
       const streamFirstPage = pageRef.current === 0
         ? (partial: Post[]) => {
-            if (gen !== genRef.current) return;
+            if (gen !== genRef.current || showingSavedRef.current) return;
             const fresh = filterExpired(partial);
             if (fresh.length === 0) return;
             // Paint immediately. Deliberately no writeCache here: these cards
@@ -880,7 +896,7 @@ export function useAIFeed(location: LocationState | null): UseAIFeedReturn {
     genRef.current       += 1;
     inFlightRef.current   = false;
     setLoading(false);
-    prevCityRef.current   = null;
+    showingSavedRef.current = false;
     blendStepRef.current  = 0;
     resetBlend();
     postsRef.current      = [];

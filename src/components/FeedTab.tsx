@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Compass, Sparkles, RefreshCw, ChevronDown, MapPin, Loader2, SlidersHorizontal, Bell, X, Store } from 'lucide-react';
+import { Compass, Sparkles, RefreshCw, ChevronDown, MapPin, Loader2, SlidersHorizontal, Bell, X, Store, LocateFixed } from 'lucide-react';
 import { NOVA_AI_USER } from '@/data/appDefaults';
 import { NAV_CLEARANCE } from './BottomNav';
 import { Category, Post } from '@/types';
@@ -121,15 +121,20 @@ interface Props {
   // location and falls back to an IP-guessed (or hardcoded-default) city
   // when the user's real location was about to arrive a moment later.
   locationLoading: boolean;
+  /** Showing the last known place; the phone would ask again if we followed it. */
+  locationPaused: boolean;
+  onUpdateLocation: () => Promise<boolean>;
 }
 
-export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOpenNotifications, locationLoading }: Props) {
+export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOpenNotifications, locationLoading, locationPaused, onUpdateLocation }: Props) {
   const { state, unreadCount, learnCategory, addNotification } = useApp();
   const { t, locale } = useLanguage();
   const { preferences, aiProfile } = state;
   const location = state.location;
 
-  const { posts: aiPosts, loading: aiLoading, hasMore: aiHasMore, fetchMore, reset: resetAI, emptyReason } = useAIFeed(location);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const atTop = useCallback(() => (scrollRef.current?.scrollTop ?? 0) < 200, []);
+  const { posts: aiPosts, loading: aiLoading, hasMore: aiHasMore, fetchMore, reset: resetAI, emptyReason } = useAIFeed(location, atTop);
 
   const [activeMainTab, setActiveMainTab] = useState<MainTab>('discover');
   const [activeChipCategory, setActiveChipCategory] = useState<Category | null>(null);
@@ -146,11 +151,13 @@ export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOp
   const [sponsoredPosts, setSponsoredPosts] = useState<Post[]>([]);
   const [sponsoredLoading, setSponsoredLoading] = useState(false);
   const [partnerCatFilter, setPartnerCatFilter] = useState<Category | null>(null);
+  const [locating, setLocating] = useState(false);
   const [locationBannerDismissed, setLocationBannerDismissed] = useState(false);
   const [touchStart, setTouchStart] = useState<number | null>(null);
   const [pullDistance, setPullDistance] = useState(0);
-  const scrollRef = useRef<HTMLDivElement>(null);
   const initialFetchDone = useRef(false);
+  // What the last load was for, so mounting doesn't start the same one twice.
+  const loadedForRef = useRef('');
   const adCounter = useRef(0);
   // Use a ref for raw scroll position to avoid re-rendering on every scroll
   // event; only setState when crossing the scroll-to-top visibility threshold.
@@ -175,6 +182,7 @@ export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOp
   useEffect(() => {
     if (initialFetchDone.current || locationLoading) return;
     initialFetchDone.current = true;
+    loadedForRef.current = `${location?.city}|${aiCategory}`;
     void fetchMore(aiCategory);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locationLoading]);
@@ -199,7 +207,9 @@ export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOp
   // Re-fetch when location or derived category changes — also scroll to top
   // so the user sees a fresh feed instantly.
   useEffect(() => {
-    if (!initialFetchDone.current) return;
+    const loadFor = `${location?.city}|${aiCategory}`;
+    if (!initialFetchDone.current || loadFor === loadedForRef.current) return;
+    loadedForRef.current = loadFor;
     resetAI();
     adCounter.current = 0;
     scrollRef.current?.scrollTo({ top: 0 });
@@ -585,6 +595,14 @@ export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOp
           </div>
 
           <div className="flex items-center gap-2 min-w-0">
+            {locationPaused && (
+              <motion.button whileTap={{ scale: 0.88 }} aria-label="Update my location" disabled={locating}
+                onClick={() => { setLocating(true); void onUpdateLocation().then(ok => { setLocating(false); if (!ok) onOpenCityExplorer(); }); }}
+                className="w-8 h-8 flex items-center justify-center rounded-full flex-shrink-0"
+                style={{ background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.3)', color: '#4ade80' }}>
+                {locating ? <Loader2 size={15} className="animate-spin" /> : <LocateFixed size={15} />}
+              </motion.button>
+            )}
             {location?.city ? (
               // Live: a pulsing dot and the neighbourhood the user is in right
               // now, kept current by the GPS watch in useLocation. Truncates
