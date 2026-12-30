@@ -17,7 +17,7 @@ import { logSourceError } from '@/lib/sourceBreaker';
 import { recordDemand } from '@/lib/demand';
 import { assessQuality, qualityFloorFor } from '@/lib/brain/quality';
 import { mergeDuplicates, nextOfEach } from '@/lib/brain/curator';
-import { persistInBackground } from '@/lib/brain/persist';
+import { persistInBackground, persistFeedResults } from '@/lib/brain/persist';
 import { rankForVisitor } from '@/lib/brain/prominence';
 
 export const maxDuration = 60;
@@ -222,6 +222,10 @@ const SOURCE_DEADLINE_MS = 8_000;
 const SOURCE_PATIENT_MS = 22_000;
 // How long an empty (but successfully computed) page is remembered.
 const EMPTY_TTL_S = 300;
+
+// The endless Discover stream (`quick=1`) gives the live map service this long. The
+// lookup carries on after the answer and is stored, so the next visit has it.
+const QUICK_PLACES_MS = 5_000;
 
 type SourceResult = { source: string; posts: ApiPost[]; hasMore: boolean };
 
@@ -458,16 +462,22 @@ async function resolveFeed(request: NextRequest, onPartial?: PartialSink) {
             // someone planning a trip — which is how Burger King, McDonald's and
             // KFC ended up leading the list again.
             if (isVisiting) dbFinal = rankForVisitor(dbFinal);
+            // Visitors get the cards now; photos that are still missing are looked
+            // up after the answer has gone out and go into the cached page. Waiting
+            // for them made stored posts take up to 9 seconds.
             const payload = {
               // enforceRealImages guarantees every photo is of its own post's
               // subject, and that no two UNRELATED cards share one.
-              posts: await finalizePhotos(dbFinal, photoBudgetMs),
+              posts: await finalizePhotos(dbFinal, isInternal ? photoBudgetMs : 0),
               city: searchParams.get('city') || '',
               country: searchParams.get('country') || '',
               sources: ['db'], hasMore: rawHasMore,
             };
             // Saved after the answer has gone out: nobody waits for a cache write.
-            after(() => cacheSet(key, payload, cacheTtl('feed', rawCatKey)));
+            after(async () => {
+              const complete = isInternal ? payload : { ...payload, posts: await finalizePhotos(dbFinal, photoBudgetMs) };
+              await cacheSet(key, complete, cacheTtl('feed', rawCatKey));
+            });
             return NextResponse.json(payload, { headers: fastHeaders('DB', isInternal) });
           }
         }
@@ -496,7 +506,7 @@ async function resolveFeed(request: NextRequest, onPartial?: PartialSink) {
       // not worth REMEMBERING, so it gets a few minutes instead of hours and
       // the next request recomputes. Full pages cache normally.
       const wanted = Math.max(1, Math.min(20, parseInt(searchParams.get('count') || '8', 10) || 8));
-      const thin = got < Math.min(wanted, 8);
+      const thin = got < Math.min(wanted, 8) || res.headers.get('x-nova-photos') === 'pending';
       await cacheSet(key, payload, thin ? 180 : cacheTtl('feed', rawCatKey));
     }
   } catch { /* skip caching non-JSON */ }
@@ -604,6 +614,8 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
     request.headers, searchParams.get('lat'), searchParams.get('lng'), cityParam, countryParam
   );
 
+  const quick = searchParams.get('quick') === '1' && !isInternal;
+
   const tmKey       = process.env.TICKETMASTER_API_KEY;
   const sgKey       = process.env.SEATGEEK_CLIENT_ID;
 
@@ -618,7 +630,7 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
     // Our own database first. Once a city has been fetched even once, this is
     // where its places come from — about a second instead of twenty, and it
     // keeps working when Overpass doesn't (which, measured, is often).
-    const dbFirst = await placesFromDb(category, lat, lng, radius, count, page, visiting, photoBudgetMs, isInternal);
+    const dbFirst = await placesFromDb(category, lat, lng, radius, count, page, visiting, quick ? 0 : photoBudgetMs, isInternal);
     if (dbFirst?.sufficient) {
       return NextResponse.json(
         { posts: dbFirst.posts, city, country, sources: ['db'], hasMore: dbFirst.hasMore },
@@ -631,7 +643,27 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
     if (dbFirst && dbFirst.posts.length > 0) onPartial?.({ posts: dbFirst.posts, sources: ['db'] });
 
     try {
-      const { posts, hasMore } = await osmPosts(lat, lng, city, category, page, radius, count);
+      const live = osmPosts(lat, lng, city, category, page, radius, count);
+      if (quick) {
+        const store = { city, country, lat, lng, isPlaceCategory: true };
+        const ready = await Promise.race([live, new Promise<null>(r => setTimeout(() => r(null), QUICK_PLACES_MS))]);
+        after(async () => {
+          try {
+            const found = withDistance((await live).posts, lat, lng);
+            if (found.length > 0) await persistFeedResults(await finalizePhotos(found, photoBudgetMs), store);
+          } catch { /* the waiting request reports an outage; a late one is retried next visit */ }
+        });
+        const now = ready?.posts.length ? withDistance(ready.posts, lat, lng) : dbFirst?.posts ?? [];
+        return NextResponse.json(
+          {
+            posts: await finalizePhotos(visiting ? rankForVisitor(now) : now, 0), city, country,
+            sources: ready?.posts.length ? ['osm'] : ['db'], hasMore: ready?.hasMore ?? false,
+            ...(now.length === 0 ? { reason: ready ? 'no_places_nearby' : 'places_unavailable' } : {}),
+          },
+          { headers: { 'Cache-Control': 'no-store', 'x-nova-photos': 'pending' } }
+        );
+      }
+      const { posts, hasMore } = await live;
       if (posts.length > 0) {
         let placed = withDistance(posts, lat, lng);
         // A visitor wants what's WORTH going to; a local wants what's CLOSE.
@@ -757,7 +789,6 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
   // category and town ring, so one slow source must not hold the whole feed:
   // measured, Baden's own-town events took 26 s to come back empty, while its
   // restaurants and sights sat ready in the database behind them.
-  const quick = searchParams.get('quick') === '1';
   const results = await settleWithDeadline(tasks, SOURCE_DEADLINE_MS, count, quick ? SOURCE_DEADLINE_MS : SOURCE_PATIENT_MS);
   let pool = dropExpired(dedupePosts(results.flatMap(r => r.posts)));
   const sources = results.filter(r => r.posts.length > 0).map(r => r.source);
@@ -834,7 +865,8 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
   // its pictures, so it goes out before the photo backfill rather than after.
   if (final.length > 0) onPartial?.({ posts: final, sources });
 
-  const finalPosts = await finalizePhotos(final, photoBudgetMs);
+  // Same rule as the database path: the Discover stream never waits for photos.
+  const finalPosts = await finalizePhotos(final, quick ? 0 : photoBudgetMs);
 
   // Everything we just computed live goes into our own database, so the next
   // person asking about this city — through the feed, the chatbot or the trip
@@ -842,10 +874,9 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
   // This is how coverage grows: every visit to a new city seeds it.
   // Skipped for the ingest cron, which does its own, better-informed write —
   // see the note on the other persist call above.
-  if (!isInternal) persistInBackground(finalPosts, {
-    city, country, lat, lng,
-    isPlaceCategory: OSM_CATEGORIES.has(category) || category === 'food' || category === 'sightseeing',
-  });
+  const store = { city, country, lat, lng, isPlaceCategory: category === 'food' || category === 'sightseeing' };
+  if (quick) after(async () => { await persistFeedResults(await finalizePhotos(final, photoBudgetMs), store); });
+  else if (!isInternal) persistInBackground(finalPosts, store);
 
   return NextResponse.json(
     {
@@ -854,6 +885,6 @@ async function computeFeed(request: NextRequest, onPartial?: PartialSink) {
       hasMore: anyMore || final.length >= count,
       page,
     },
-    { headers: final.length > 0 ? EVENT_CACHE : { 'Cache-Control': 'no-store' } }
+    { headers: quick ? { 'Cache-Control': 'no-store', 'x-nova-photos': 'pending' } : final.length > 0 ? EVENT_CACHE : { 'Cache-Control': 'no-store' } }
   );
 }
