@@ -48,6 +48,12 @@ export async function GET(request: NextRequest) {
   let warmed = 0;
   const errors: string[] = [];
 
+  // Asking for the world map renews it when it is due, so the first visitor after a
+  // quiet night never waits for (or misses out on) the worldwide read.
+  await fetch(`${origin}/api/map?warm=${Date.now()}`, { signal: AbortSignal.timeout(100_000) })
+    .then(r => { if (!r.ok) errors.push(`map:${r.status}`); })
+    .catch(err => { errors.push(`map:${err instanceof Error ? err.message : 'err'}`); });
+
   for (const [city, country, lat, lng] of CITIES) {
     for (const category of CATEGORIES) {
       try {
@@ -70,7 +76,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // Fire the daily "events near you" push digest as a sub-step (keeps us to two
+  // Fire the daily \"events near you\" push digest as a sub-step (keeps us to two
   // Vercel cron entries). Best-effort + gated — no-ops without VAPID keys.
   // This job chains into /api/cron/push and /api/cron/brain, both of which now
   // fail CLOSED — so the secret must actually be forwarded. Reading it back from
