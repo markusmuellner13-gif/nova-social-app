@@ -21,7 +21,8 @@ export const maxDuration = 120;
 const LAST_GOOD_KEY = 'nova:map:lastgood:v4';
 /** Past this many events, fewer pins stand for each area so the globe stays light. */
 const BUSY_WORLD = 25_000;
-const LAST_GOOD_TTL_S = 24 * 60 * 60;
+// Long enough to outlast a quiet week; finished events are taken out on the way.
+const LAST_GOOD_TTL_S = 7 * 24 * 60 * 60;
 const RETRY_DELAY_MS = 400;
 const REBUILD_AFTER_MS = 15 * 60_000;
 const REBUILD_LOCK = 'nova:map:rebuild';
@@ -106,7 +107,9 @@ async function world() {
         try { await buildWorld(); } catch (err) { logged(err); }
       });
     }
-    return NextResponse.json(last, { headers: due ? cached(60, 300) : cached(600, 3600) });
+    const pins = last.pins.filter(p => !isOver(p[5]));
+    const body = { ...last, pins, count: pins.reduce((n, p) => n + p[6], 0) };
+    return NextResponse.json(body, { headers: due ? cached(60, 300) : cached(600, 3600) });
   }
   try {
     const body = await buildWorld();

@@ -464,6 +464,9 @@ const PIN_PAGE = 1000;           // PostgREST's row cap per request
 const PIN_MAX_PAGES = 150;
 const PIN_PARALLEL = 4;          // the pool is shared with the feed and ingestion
 const PIN_TIMEOUT_MS = 6_000;
+// The worldwide read runs behind the scenes, and its first page comes from disk when
+// nobody has looked for a while. At 6 s it gave up, and the globe came back empty.
+const WORLD_TIMEOUT_MS = 18_000;
 
 /** The categories events are filed under; one index range each. */
 const EVENT_CATEGORIES = ['events', 'community', 'art', 'music', 'sports', 'food', 'fitness', 'outdoors', 'travel', 'tech', 'pets', 'lifestyle', 'sightseeing', 'shops', 'fashion', 'venues'];
@@ -492,7 +495,7 @@ export async function readAllEventPins(): Promise<PinRow[]> {
           .eq('category', category).gte('start_at', today).gt('expires_at', now).eq('is_event', true)
           .order('start_at', { ascending: true }).order('id', { ascending: true })
           .range(from, from + PIN_PAGE - 1)
-          .abortSignal(AbortSignal.timeout(PIN_TIMEOUT_MS));
+          .abortSignal(AbortSignal.timeout(WORLD_TIMEOUT_MS));
         if (error) throw new Error(`[eventsDb/pins] ${error.message || 'page failed'}`);
         out.push(...((data ?? []) as PinRow[]));
         if ((data?.length ?? 0) < PIN_PAGE) break;
