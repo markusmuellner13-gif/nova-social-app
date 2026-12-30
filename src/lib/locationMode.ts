@@ -35,6 +35,26 @@ export function clearManual(): void {
   try { window.localStorage.removeItem(MANUAL_KEY); } catch { /* private mode */ }
 }
 
+// ── iPhone home-screen web app ───────────────────────────────────────────────
+// iOS forgets a web app's location permission every time it is closed, and there
+// is no way for a page to keep it (the store app asks once). So the app does not
+// ask on every launch: for a few hours after the last answer it opens on the last
+// known place, with a button to update it.
+const ANSWERED_KEY = 'nova_location_answered_at';
+export const ASK_AGAIN_MS = 4 * 60 * 60 * 1000;
+
+export function answeredRecently(raw: string | null, now: number): boolean {
+  const at = Number(raw);
+  return !!raw && Number.isFinite(at) && at <= now && now - at < ASK_AGAIN_MS;
+}
+export function locationAnsweredRecently(): boolean {
+  return typeof window !== 'undefined' && answeredRecently(read(ANSWERED_KEY), Date.now());
+}
+/** The user (or the phone) has just answered: a position arrived, or a refusal. */
+export function noteLocationAnswer(): void {
+  try { window.localStorage.setItem(ANSWERED_KEY, String(Date.now())); } catch { /* private mode */ }
+}
+
 /** Remember that this device has given us a position before. */
 export function noteGpsWorks(ok: boolean): void {
   try { if (ok) window.localStorage.setItem(GPS_OK_KEY, '1'); else window.localStorage.removeItem(GPS_OK_KEY); } catch { /* private mode */ }

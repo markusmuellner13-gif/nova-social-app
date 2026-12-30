@@ -274,6 +274,16 @@ export async function retryOnTimeout<T extends { error: { code?: string; message
   return first.error && (first.error.code === '57014' || /statement timeout/i.test(first.error.message)) ? run() : first;
 }
 
+/**
+ * The stored categories a requested one is answered from. "Restaurants" and "Food"
+ * are the same places under two names: the catalogue files nearly all of them as
+ * food, so the Restaurants chip found 1 row in Vienna and showed an error whenever
+ * the live map service was down.
+ */
+export function storedCategories(category: string): string[] {
+  return category === 'restaurants' ? ['restaurants', 'food'] : category === 'food' ? ['food', 'restaurants'] : [category];
+}
+
 function readNear(args: Record<string, unknown>) {
   return retryOnTimeout(() => readClient!.rpc('events_near', args).select('raw'));
 }
@@ -282,19 +292,23 @@ function readNear(args: Record<string, unknown>) {
 export async function queryEventsNear(opts: {
   lat: number; lng: number; radiusKm: number; category: string;
   afterIso?: string | null; limit: number; offset: number;
+  /** Only rows stored under exactly this category (the ingest jobs). */
+  exact?: boolean;
 }): Promise<ApiPost[]> {
   if (!readClient) return [];
+  const stored = opts.exact ? [opts.category] : storedCategories(opts.category);
   const { data, error } = await readNear({
     in_lat: opts.lat,
     in_lng: opts.lng,
     in_radius_km: opts.radiusKm,
-    in_categories: [opts.category],
+    in_categories: stored,
     in_after: opts.afterIso ?? null,
     in_limit: opts.limit,
     in_offset: opts.offset,
   });
   if (error) { console.error('[eventsDb/query]', error.message); return []; }
-  return readPosts(data);
+  // Under the name that was asked for: the feed's chips filter by it.
+  return readPosts(data).map(p => (stored.length > 1 ? { ...p, category: opts.category } : p));
 }
 
 // Read feed-ready posts near a location across SEVERAL categories at once
