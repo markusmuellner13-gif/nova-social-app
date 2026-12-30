@@ -35,7 +35,7 @@ export const maxDuration = 60;
 /** What Nova Scout has done and learned so far. */
 async function scoutReport() {
   const s = await loadState();
-  return { ...s.totals, linkLessons: s.link.seen, topicLessons: s.topic.seen, senseLessons: s.sense.seen, countries: s.countries };
+  return { ...s.totals, linkLessons: s.link.seen, topicLessons: s.topic.seen, senseLessons: s.sense.seen, diary: s.diary, countries: s.countries };
 }
 
 const KNOWN_SOURCES = [

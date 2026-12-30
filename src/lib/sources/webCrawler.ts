@@ -434,6 +434,12 @@ export function crawledEventId(name: string, rawDate: string, venue: string, tim
 
 // Exported for tests: the locality guard below is the one piece of this module
 // that decides whether a listing is allowed to claim it is in the user's city.
+/** "Saturday, 2 January 2027 · 19:00", as every card writes it. */
+export function longDate(date: string, time = ''): string {
+  const day = new Date(`${date}T${time || '00:00'}:00`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  return `${day}${time ? ` · ${time}` : ''}`;
+}
+
 export function toApiPost(
   ev: CrawledEvent, _idx: number, searchCity: string, searchCountry: string,
   fallbackLat: number, fallbackLng: number, category: string,

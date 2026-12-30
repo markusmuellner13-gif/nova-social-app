@@ -1,5 +1,5 @@
 -- ─────────────────────────────────────────────────────────────────────────────
--- NOT APPLIED YET (2026-12-30). Paste into the Supabase SQL editor and run once.
+-- APPLIED 2026-12-30 (migration "events_near_speed"). Nothing left to do.
 -- The app works without it; this only makes nearby searches cheaper.
 --
 -- events_near(): stop getting slower as the catalogue grows.
