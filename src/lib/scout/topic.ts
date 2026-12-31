@@ -6,7 +6,7 @@
 
 import { Chooser, titleFeatures, type StoredChooser } from './model';
 import { fold } from './dates';
-import { topicOfLabel, TOPICS, type Topic } from './words';
+import { soundsOfficial, topicOfLabel, TOPICS, type Topic } from './words';
 
 export { TOPICS, type Topic };
 
@@ -123,6 +123,12 @@ export class Sense {
   constructor(readonly model = new Chooser(2)) {}
   /** How sure it is that this is something to go to, 0 to 1. */
   score(title: string): number { return this.model.odds(titleFeatures(title))[REAL]; }
+  /**
+   * Is it sure this is no event? A hunch is not enough: the title must also name some
+   * town hall business. On hunches alone, one in fourteen titles it threw out was a
+   * real event, "Serata Storica" or a match by its league's name.
+   */
+  rejects(title: string, line: number): boolean { return soundsOfficial(title) && this.score(title) < line; }
   train(title: string, real: boolean, rate: number): void { this.model.train(titleFeatures(title), real ? REAL : NO_EVENT, rate); }
   get seen(): number { return this.model.seen; }
   toJSON(): StoredChooser { return this.model.toJSON(); }

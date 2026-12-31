@@ -156,8 +156,13 @@ describe('exam', () => {
     const line = cutoff(school.sense, EXAM.filter(q => q.real).map(q => q.title));
     const m = sitExam(school.topic, school.sense, EXAM, line, t => isNotAnEvent(t));
     expect(m.topics).toBeGreaterThan(0.75);
-    expect(m.junk).toBeGreaterThan(0.33);
+    expect(m.junk).toBeGreaterThan(0.28);
     expect(m.lost).toBeLessThanOrEqual(0.01);
+  });
+  it('throws nothing out on a hunch', () => {
+    // Even at the highest limit: a title must name town hall business.
+    for (const t of ['Serata Storica', 'Blorptag', 'Concert at the Council House']) expect(school.sense.rejects(t, 1)).toBe(false);
+    expect(school.sense.rejects('Fermeture de la mairie', 0.45)).toBe(true);
   });
   it('never studies an exam question', () => {
     const asked = new Set(EXAM.map(q => q.title.toLowerCase()));

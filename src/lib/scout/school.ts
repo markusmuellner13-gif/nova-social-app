@@ -10,7 +10,7 @@
 import book from './lessons.json';
 import { fold } from './dates';
 import { Sense, TopicModel } from './topic';
-import { TOPIC_WORDS, type Topic } from './words';
+import { NO_EVENT_WORDS, TOPIC_WORDS, type Topic } from './words';
 
 const TOPIC_OF_LETTER: Record<string, Topic> = { m: 'music', s: 'sports', a: 'art', f: 'food', c: 'community', y: 'fitness', o: 'outdoors' };
 
@@ -42,6 +42,12 @@ const LESSONS: Lesson[] = [
   ...book.teach.map(([title, letter]): Lesson => [title, letter, 1]),
   ...Object.entries(TOPIC_OF_LETTER).flatMap(([letter, t]) => TOPIC_WORDS[t].split(/\s+/).map((w): Lesson => [w, letter, 0.5])),
 ];
+/**
+ * Changes whenever the book, the words or the exam do. What was learned and the best
+ * marks belong to one edition: held against the old marks, a better book could be
+ * undone run after run.
+ */
+export const EDITION = [...JSON.stringify([LESSONS, EXAM, NO_EVENT_WORDS])].reduce((h, c) => (Math.imul(h, 33) ^ c.charCodeAt(0)) >>> 0, 5381);
 const FIRST_TIME = 12;
 const RATE = 3;
 /** Repeating the book every run keeps what it picks up outside from drowning it. */

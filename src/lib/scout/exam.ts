@@ -46,7 +46,7 @@ export interface Marks {
 export function sitExam(
   topic: TopicModel, sense: Sense, exam: ExamTitle[], line: number, byRule: (title: string) => boolean,
 ): Marks {
-  const rejected = (t: string) => byRule(t) || sense.score(t) < line;
+  const rejected = (t: string) => byRule(t) || sense.rejects(t, line);
   const real = exam.filter(q => q.real), junk = exam.filter(q => q.junk);
   const share = (list: ExamTitle[], ok: (q: ExamTitle) => boolean) => Math.round(1000 * list.filter(ok).length / Math.max(1, list.length)) / 1000;
   return {

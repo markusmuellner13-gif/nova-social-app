@@ -66,7 +66,8 @@ It learns these things and nothing else: no data about people is used.
 
 - **Exam** (`exam.ts`) — about 820 titles from towns the book does not use, the same ones
   every run. It decides how sure the scout must be to call something "no event": at most
-  five real events in a thousand may be lost.
+  five real events in a thousand may be lost. And it needs a reason: only a title that
+  names town hall business (`soundsOfficial`) can be thrown out.
 - **Undo** — compared with the best marks it ever had. A run that makes categories,
   non-events or links worse is forgotten.
 - **Link test** — one website in five is never a lesson, only a question: would it have
@@ -88,6 +89,7 @@ words to `words.ts`. Never copy from `exam`, and do not write words or rules aft
 reading it: the marks then look better than the scout is. To know where it stands, sort
 a few hundred new titles first, look at its answers second, then move them into `exam`.
 Measured that way on 2026-12-31: 72% of categories right (40% before).
+A changed book, word list or exam sends the scout back to school by itself (`EDITION`).
 Change what a title is turned into (`titleFeatures`), and `METHOD` in `memory.ts` must go up.
 
 ## The atlas (`src/lib/atlas/`)
