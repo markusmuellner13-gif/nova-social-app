@@ -13,7 +13,7 @@ decides what on them is an event, files it, and gets better at that.
 | --- | --- | --- |
 | `/api/cron/scout` | every 30 min | visits town and village websites, reads their events |
 | `/api/cron/atlas` | hourly | fills in and refreshes places: museums, castles, ski areas, beaches… |
-| `/api/cron/photos` | hourly | looks for real photos of places that have none |
+| `/api/cron/photos` | hourly | looks for the real photo of events and places that have none |
 
 All three need `CRON_SECRET`. The workflow **Grow the catalogue (manual)** runs
 extra shifts back to back.
@@ -78,10 +78,18 @@ Facts and photo are fetched fresh and refreshed every 60 days.
 Never generated and never stock:
 
 1. the post's own photo;
-2. for scout events without one: a photo of the town, and the card says so (`imageOf`);
-3. for exact locations: official aerial photography (`src/lib/aerial/`, `/api/aerial`),
-   labelled "Aerial view" with the agency's credit;
-4. the designed cover, which is plainly not a photo.
+2. the designed cover, which is plainly not a photo.
+
+No aerial pictures and no photos of the town in place of the event: both were tried,
+and card after card showed roofs (removed 2026-12-31).
+
+`/api/cron/photos` finds the missing ones. `pageHunt.ts` opens the page each event or
+place came from, website by website, and `pagePhoto.ts` decides which picture is really
+its own: in the page's content, not on the front page, not on another event's page,
+large enough, and not a logo or a sheet of text. A row whose page has none is marked
+(`looked`) and left alone for 30 days. The time left goes to `photoHunt.ts`, which asks
+Wikimedia Commons. The feed shows what has a photo first (`photosFirst`). Log line:
+`[photos/pages]`.
 
 ## Size
 

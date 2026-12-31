@@ -129,7 +129,7 @@ export async function GET(request: NextRequest) {
 
   // Cache on everything that changes the answer. Kinds are sorted so ?kinds=a,b
   // and ?kinds=b,a share one entry.
-  const cacheKey = `nova:activities:${city.toLowerCase()}:${lat.toFixed(2)}:${lng.toFixed(2)}`
+  const cacheKey = `nova:activities:v2:${city.toLowerCase()}:${lat.toFixed(2)}:${lng.toFixed(2)}`
     + `:${from ?? '*'}:${to ?? '*'}:${[...kindsParam].sort().join('+') || 'all'}:${count}`;
   const cached = await cacheGet<{ posts: ActivityPost[] }>(cacheKey).catch(() => null);
   if (cached?.posts?.length) {

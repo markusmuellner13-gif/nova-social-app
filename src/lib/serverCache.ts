@@ -54,7 +54,8 @@ export function eventsCacheKey(params: {
   const c = city.toLowerCase().replace(/\s+/g, '_').slice(0, 40);
   // v2 (2026-11-12): DB pages became double-width raw windows — a v1 page N
   // covers different rows, so the two must never be mixed in one scroll.
-  return `nova:events:v2:${source || 'default'}:${category}:${c}:${gridCoord(lat)}:${gridCoord(lng)}:r${radius}:p${page}`;
+  // v3 (2026-12-31): v2 pages hold town photos in place of the events' own.
+  return `nova:events:v3:${source || 'default'}:${category}:${c}:${gridCoord(lat)}:${gridCoord(lng)}:r${radius}:p${page}`;
 }
 
 // TTL (seconds) by content type — live events stay fresh, static places last long.

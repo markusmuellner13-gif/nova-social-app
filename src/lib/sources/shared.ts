@@ -15,8 +15,8 @@ export interface ApiPost {
     verified: boolean;
   };
   image: string;
-  /** Set when `image` shows the town the event is in, not the event itself. */
-  imageOf?: string;
+  /** The day (since the epoch) its own page was searched for a photo, in vain. */
+  looked?: number;
   images?: string[]; // optional gallery (multiple real photos) for a carousel
   // The event/place's REAL published name. Render via `postTitle()` in
   // src/lib/postTitle.ts — never read this (or the caption) directly, or the

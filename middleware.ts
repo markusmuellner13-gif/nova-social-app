@@ -77,7 +77,7 @@ function tierFor(pathname: string): Tier {
   // keeping them adjacent makes the distinction obvious: /api/auth is credential
   // traffic, /api/account is an authenticated user acting on their own data.
   if (pathname.startsWith('/api/auth')) return 'login';
-  if (pathname.startsWith('/api/image-proxy') || pathname.startsWith('/api/aerial')) return 'asset';
+  if (pathname.startsWith('/api/image-proxy')) return 'asset';
   if (pathname.startsWith('/api/feed')) return 'feed';
   if (pathname.startsWith('/api/map')) return 'map';
   if (

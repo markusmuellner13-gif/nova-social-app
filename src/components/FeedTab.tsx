@@ -14,6 +14,7 @@ import { initBrain, rankPosts, setBrainContext, flushBrain } from '@/lib/brain/c
 import { hasRealPhoto } from '@/lib/brain/features';
 import { chooseNudge, loadNudgeMemory, saveNudgeMemory, rememberNudge } from '@/lib/inAppNudge';
 import { postTitle } from '@/lib/postTitle';
+import { photoOf, photosFirst } from '@/lib/postPhoto';
 import { canHaveSnow, isSnowSeason } from '@/lib/season';
 import { splitLocal, relabelInTown } from '@/lib/localFirst';
 import { apiUrl } from '@/lib/apiBase';
@@ -108,7 +109,8 @@ function sortByEventDate(posts: Post[]): Post[] {
   return [...posts].sort((a, b) => {
     const aDate = a.eventDateRaw ? new Date(a.eventDateRaw).getTime() : a.timestamp;
     const bDate = b.eventDateRaw ? new Date(b.eventDateRaw).getTime() : b.timestamp;
-    return aDate - bDate;
+    // On the same day, what there is a photo of comes first.
+    return aDate - bDate || Number(!photoOf(a)) - Number(!photoOf(b));
   });
 }
 
@@ -338,7 +340,7 @@ export default function FeedTab({ onOpenLocationPrompt, onOpenCityExplorer, onOp
     // is shown in the order it came — re-ranking the whole list here on every
     // new page moved the card the user was reading. A chip filter is a short,
     // finite list, so that one is still ranked as a whole.
-    return { local: activeChipCategory ? rankPosts(local, location?.localKm ?? 20) : local, nearby };
+    return { local: activeChipCategory ? photosFirst(rankPosts(local, location?.localKm ?? 20)) : local, nearby };
   }, [aiPosts, activeChipCategory, sortMode, location?.localKm, brainTick, userPlace]);
 
   // Build merged feed depending on active tab

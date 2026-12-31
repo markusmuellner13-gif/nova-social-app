@@ -82,6 +82,8 @@ const PAGE_FURNITURE = new RegExp([
   String.raw`\(holiday\)$|(?:^|[^\p{L}])(?:obsazeno|horario|kokous|ules|alimi|ihalesi|tafelausgabe|altol|entsorgung)(?![\p{L}])`,
   // "23 декабря — День ...": the calendar of state days, not something to go to.
   String.raw`^\d{1,2} (?:янв|фев|мар|апр|мая|июн|июл|авг|сен|окт|ноя|дек)\p{L}* [—–-] `,
+  // "min. 2 °C max. 8 °C": the weather box.
+  String.raw`\d ?° ?[cf](?![\p{L}])`,
   // "6 genmercoledì": a date whose words ran together.
   String.raw`^\d{1,2} \p{L}{3}(?:lunedi|martedi|mercoledi|giovedi|venerdi|sabato|domenica)$`,
 ].join('|'), 'u');

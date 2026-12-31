@@ -21,7 +21,7 @@ import CommentsSheet from './CommentsSheet';
 import UserProfileCard from './UserProfileCard';
 import InviteSheet from './InviteSheet';
 import Avatar from './Avatar';
-import { aerialOf, commonsPage } from '@/lib/postPhoto';
+import { commonsPage, photoOf } from '@/lib/postPhoto';
 import PostImage, { clampAspect } from './PostImage';
 import PostGallery from './PostGallery';
 import { recordInteraction } from '@/lib/brain/client';
@@ -261,9 +261,9 @@ function Post({ post, showHint = false, eager = false }: Props) {
   const isLong  = caption.length > 160;
   // Swipeable gallery when the post carries multiple real photos; otherwise just
   // the single image (most posts).
-  const aerial = aerialOf(post);
-  const credit = commonsPage(post.image);
-  const gallery = post.images && post.images.length > 1 ? post.images : [post.image];
+  const photo = photoOf(post);
+  const credit = commonsPage(photo);
+  const gallery = photo && post.images && post.images.length > 1 ? post.images : [photo];
 
   return (
     <>
@@ -368,7 +368,6 @@ function Post({ post, showHint = false, eager = false }: Props) {
             <PostGallery
               images={gallery}
               eager={eager}
-              fallback={aerial}
               alt={title || post.caption}
               onFirstLoaded={() => setImgLoaded(true)}
               onAspect={setAspect}
@@ -377,9 +376,8 @@ function Post({ post, showHint = false, eager = false }: Props) {
             />
           ) : (
             <PostImage
-              src={post.image}
-              fallback={aerial}
-              alt={post.caption}
+              src={photo}
+              alt={title || post.caption}
               priority={eager}
               onLoaded={() => setImgLoaded(true)}
               onAspect={setAspect}
@@ -398,15 +396,15 @@ function Post({ post, showHint = false, eager = false }: Props) {
             )}
           </AnimatePresence>
 
-          {/* What the picture is, when it isn't of the event itself, and whose it is. */}
-          {(post.imageOf || credit) && imgLoaded && (
+          {/* Whose photo it is. */}
+          {credit && imgLoaded && (
             <a
-              href={credit ?? undefined} target="_blank" rel="noopener noreferrer"
+              href={credit} target="_blank" rel="noopener noreferrer"
               onClick={e => e.stopPropagation()}
               className="absolute bottom-2 right-2 px-2 py-1 rounded-full text-[10px] font-medium"
               style={{ background: 'rgba(0,0,0,0.5)', color: 'rgba(255,255,255,0.8)' }}
             >
-              {post.imageOf ? `📷 ${post.imageOf}${credit ? ' · Wikimedia' : ''}` : '© Wikimedia Commons'}
+              © Wikimedia Commons
             </a>
           )}
 

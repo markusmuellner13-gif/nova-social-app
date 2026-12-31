@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { atlasSeed, placeToPost } from './run';
-import { isPhotoFile, photosOfTown, type PlaceFacts } from './wikidata';
+import { isPhotoFile, type PlaceFacts } from './wikidata';
 import { validateEventPost } from '@/lib/eventValidation';
 import { packPost, unpackPost } from '@/lib/postStorage';
 import { hasCoreContent } from '@/lib/postQuality';
@@ -41,12 +41,8 @@ it('ships at least 100,000 places in known categories', () => {
 
 describe('which files are photos of what', () => {
   it('no crests, maps, engravings', () => {
-    for (const f of ['Wappen Baden.jpg', 'Droužkovice CZ CoA.jpg', 'Baden map.jpg', 'Baden 1899.jpg', 'Baden.svg']) expect(isPhotoFile(f), f).toBe(false);
+    for (const f of ['Wappen Baden.jpg', 'Droužkovice CZ CoA.jpg', 'Baden map.jpg', 'Baden 1899.jpg', 'Baden.svg', 'Luftbild Baden.jpg']) expect(isPhotoFile(f), f).toBe(false);
     expect(isPhotoFile('Baden Kurpark 2019.jpg')).toBe(true);
-  });
-  it('a town photo names the town', () => {
-    expect(photosOfTown(['Řepov, dům III.jpg', 'Kurpark.jpg', 'Badenweiler.jpg'], 'Řepov')).toEqual(['Řepov, dům III.jpg']);
-    expect(photosOfTown(['Badenweiler.jpg'], 'Baden')).toEqual([]);
   });
   it('a place photo names the place, not just its street', () => {
     expect(namesThePlace('Gasthaus Goldener Hirsch Wien 02.jpg', 'Gasthaus Goldener Hirsch', 'Wien')).toBe(true);
@@ -55,8 +51,8 @@ describe('which files are photos of what', () => {
   });
 });
 
-it('lets events in one town share its photo, but not strangers', () => {
-  const image = 'https://commons.wikimedia.org/wiki/Special:FilePath/T.jpg';
-  const p = (id: string, imageOf?: string) => ({ ...placeToPost(facts, 'events')!, id, image, imageOf, title: id, caption: id, organizer: id, eventUrl: `https://x.example/${id}`, location: { name: id, lat: 1, lng: 1 } });
-  expect(enforceRealImages([p('aaaaaaa', 'T-town'), p('bbbbbbb', 'T-town'), p('ccccccc')]).map(x => Boolean(x.image))).toEqual([true, true, false]);
+it('a stored town photo no longer stands in for the event', () => {
+  const post = unpackPost({ id: 'nova_1', image: 'https://commons.wikimedia.org/wiki/Special:FilePath/T.jpg', imageOf: 'T-town' });
+  expect(post.image).toBe('');
+  expect('imageOf' in post).toBe(false);
 });

@@ -5,8 +5,6 @@ import { postImageUrl, postImageSrcSet } from '@/lib/imageUrl';
 
 interface Props {
   src: string;
-  /** Shown when there is no photo, or it turns out to be gone. */
-  fallback?: string;
   alt: string;
   /** First image of the post — loaded eagerly and given layout priority. */
   priority?: boolean;
@@ -82,7 +80,9 @@ export function coverBackground(label: string): string {
 }
 
 function NoPhotoCover({ label }: { label: string }) {
-  const title = (label.split('\n')[0] ?? '').trim().slice(0, 80);
+  const line = (label.split('\n')[0] ?? '').trim();
+  // Too long for the banner: end on a whole word.
+  const title = line.length > 80 ? line.slice(0, 80).replace(/\s+\S*$/, '') + '…' : line;
 
   return (
     <div
@@ -130,15 +130,14 @@ function NoPhotoCover({ label }: { label: string }) {
 }
 
 export default function PostImage({
-  src, fallback = '', alt, priority = false, onLoaded, onAspect, onDoubleClick, className = '', style,
+  src, alt, priority = false, onLoaded, onAspect, onDoubleClick, className = '', style,
 }: Props) {
   const [fit, setFit] = useState<'cover' | 'contain'>('cover');
   // What to try, in order: the photo through our resizer, the photo from its own
-  // host, the stand-in (the real place from the air). Past the end: the cover.
+  // host. Past the end: the cover.
   const tries: { src: string; raw: boolean }[] = [];
   if (src) tries.push({ src, raw: false });
   if (/^https?:/i.test(src)) tries.push({ src, raw: true });
-  if (fallback) tries.push({ src: fallback, raw: false });
   const [failed, setFailed] = useState(0);
   const current = tries[failed];
   const hasPhoto = Boolean(current);
@@ -153,10 +152,11 @@ export default function PostImage({
   const painted = paintedAttempt === attempt;
 
   // The cover fills the frame instantly, so tell the card it can stop shimmering
-  // and size itself the way a photoless post should — a 4:5 portrait panel.
+  // and size itself the way a photoless post should: a low banner. With nothing to
+  // see on it, it may not take the whole screen the way a photo does.
   useEffect(() => {
     if (hasPhoto) return;
-    onAspect?.(MIN_ASPECT);
+    onAspect?.(MAX_ASPECT);
     onLoaded?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasPhoto]);
