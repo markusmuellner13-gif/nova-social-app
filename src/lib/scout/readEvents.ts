@@ -9,6 +9,7 @@
 import { parse, HTMLElement, NodeType, type Node } from 'node-html-parser';
 import { findDates, fold, isRangeJoin, type FoundDate } from './dates';
 import { isNotAnEvent, isOnlyDayWords } from './topic';
+import { topicOfLabel } from './words';
 import { decodeEntities } from '@/lib/htmlEntities';
 import type { CrawledEvent } from '@/lib/sources/webCrawler';
 
@@ -26,6 +27,14 @@ const PAPERWORK = /(?:veroffentlicht|erstellt|aktualisiert|geandert|aushang|ange
 const isElement = (n: Node | null | undefined): n is HTMLElement => Boolean(n && n.nodeType === NodeType.ELEMENT_NODE);
 const clean = (s: string) => decodeEntities(s).replace(/[\s\u00ad\u200b]+/g, ' ').trim();
 const marks = (el: HTMLElement) => `${el.getAttribute('class') ?? ''} ${el.id ?? ''} ${el.getAttribute('itemprop') ?? ''}`;
+
+const LABELISH = /kateg|categ|rubrik|genre|badge|event-?type|tipo|\btags?\b|\blabel/i;
+
+/** What the site itself files the entry under, "Konzert" or "Divadlo", if it says so. */
+function labelOf(card: HTMLElement, title: string): string | undefined {
+  const labels = card.querySelectorAll('*').filter(e => LABELISH.test(marks(e))).slice(0, 6).map(e => clean(e.text)).filter(t => t.length > 2 && t.length <= 40 && t !== title);
+  return labels.find(t => topicOfLabel(t));
+}
 
 interface DateHit { el: HTMLElement; found: FoundDate; endDate?: string }
 
@@ -266,6 +275,7 @@ export function readEventBlocks(html: string, { url, today, country, strict, onR
       endDate: hit.endDate && hit.endDate > hit.found.date ? hit.endDate : undefined,
       url: link(card, url, title),
       image: picture(card, url),
+      kind: labelOf(card, title),
       venue: venue.length > 2 && !findDates(venue, { today, country }).length && goodTitle(venue) ? venue : undefined,
     });
     if (out.length >= MAX_EVENTS) break;
@@ -293,7 +303,7 @@ export function readIcs(ics: string, today: string): CrawledEvent[] {
         const time = m[4] && !cur.DTSTART.endsWith('Z') ? `T${m[4]}:${m[5]}` : '';
         if (date >= today) out.push({
           name: name.slice(0, 160), description: unescapeIcs(cur.DESCRIPTION ?? '').slice(0, 320), startDate: date + time,
-          url: /^https?:\/\//.test(cur.URL ?? '') ? cur.URL : '', venue: unescapeIcs(cur.LOCATION ?? '').slice(0, 90) || undefined,
+          url: /^https?:\/\//.test(cur.URL ?? '') ? cur.URL : '', venue: unescapeIcs(cur.LOCATION ?? '').slice(0, 90) || undefined, kind: unescapeIcs(cur.CATEGORIES ?? '').slice(0, 40) || undefined,
         });
       }
       cur = null;

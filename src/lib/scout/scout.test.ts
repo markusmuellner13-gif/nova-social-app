@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { findDates } from './dates';
 import { features, linkFeatures, OnlineModel, seedLinkModel } from './model';
-import { isCancelled, isNotAnEvent, isOnlyDayWords, seedSense, TopicModel } from './topic';
+import { isCancelled, isNotAnEvent, isOnlyDayWords, Sense, TopicModel } from './topic';
 import { readEventBlocks, readIcs } from './readEvents';
 import { parseRobots } from './web';
 import { METHOD, remember, shardOf, SHARDS, writeDiary } from './memory';
 import { judge, moveTo } from './check';
-import { gotWorse, isExamQuestion, mayReject, wronglyRejected } from './exam';
+import { cutoff, gotWorse, isExamQuestion, sitExam } from './exam';
+import { EXAM, freshlySchooled, NOTES_KEPT, takeNotes } from './school';
+import { topicOfLabel } from './words';
+import book from './lessons.json';
 import { otherAddress } from './visit';
-import { confidence, daysAhead, dropRoutine, dropSharedPictures, fitting, guessRate, priority } from './run';
+import { confidence, daysAhead, dropRoutine, dropSharedPictures, fitting, guessRate, picksRight, priority, teachLink } from './run';
 import { scoutTowns } from './towns';
 
 const today = '2026-12-28';
@@ -80,27 +83,30 @@ describe('learning', () => {
     expect(m.score(f)).toBeGreaterThan(before + 0.2);
     expect(OnlineModel.from(m.toJSON())!.score(f)).toBeCloseTo(m.score(f), 2);
   });
-  it('keeps believing in event links although most links lead nowhere', () => {
-    // The ratio seen on real town sites: about one opened link in eight has events.
-    const plain = seedLinkModel(), m = seedLinkModel();
-    const pages = ['Kultur', 'Vereine', 'Tourismus', 'Events', 'Freizeit', 'Leben', 'Aktuelles', 'Gemeinde'];
-    for (let i = 0; i < 4000; i++) {
-      const w = pages[i % 8], f = linkFeatures(`/${w}`, w), hit = w === 'Events' && i % 16 < 8;
-      plain.train(f, hit); m.trainBalanced(f, hit);
-    }
-    const s = (x: OnlineModel, w: string) => x.score(linkFeatures(`/${w}`, w));
-    expect(s(m, 'Events')).toBeGreaterThan(0.7);
-    expect(s(m, 'Events')).toBeGreaterThan(s(plain, 'Events'));
-    expect(s(m, 'Vereine')).toBeLessThan(0.1);
-    expect(OnlineModel.from(m.toJSON())!.share).toBeCloseTo(m.share, 5);
+  it('learns links by comparing them within one website', () => {
+    const m = seedLinkModel();
+    const right = linkFeatures('/zxqv', 'Zxqv'), others = ['Vereine', 'Rathaus', 'Kontakt'].map(w => linkFeatures(`/${w}`, w));
+    others.push(linkFeatures('/events-archiv', 'Events'));
+    expect(picksRight(m, { right, others })).toBe(false);
+    for (let i = 0; i < 60; i++) teachLink(m, { right, others });
+    expect(picksRight(m, { right, others })).toBe(true);
+    // One town with an odd calendar must not cost it its trust in event links.
+    expect(confidence(m)).toBeGreaterThan(0.4);
   });
   it('starts out confident about event links', () => expect(confidence(seedLinkModel())).toBeGreaterThan(0.7));
   it('rejects a damaged stored model', () => expect(OnlineModel.from({ w: 'AAAA', b: 0, n: 1 })).toBeNull());
-  it('classifies and learns topics', () => {
-    const t = new TopicModel();
-    expect(t.classify('Rock concert with live band')).toBe('music');
-    for (let i = 0; i < 60; i++) { t.train('Blorptag Stadtpark', 'sports'); t.train('Lesung im Rathaus', 'art'); }
-    expect(t.classify('Blorptag')).toBe('sports');
+  it('learns categories, and keeps them when stored', () => {
+    const { topic } = freshlySchooled();
+    expect(topic.classify('Rockkonzert mit Liveband')).toBe('music');
+    for (let i = 0; i < 60; i++) topic.train('Blorptag', 'sports', 0.4);
+    expect(topic.classify('Blorptag')).toBe('sports');
+    expect(TopicModel.from(topic.toJSON())!.classify('Blorptag')).toBe('sports');
+    expect(TopicModel.from({ w: ['AAAA'], b: [0], n: 1 })).toBeNull();
+  });
+  it('stays in the catch-all when it does not know', () => expect(new TopicModel().classify('Blorptag')).toBe('events'));
+  it('reads the label a website gives, but not a list of all of them or a place name', () => {
+    expect(topicOfLabel('Koncert')).toBe('music');
+    for (const l of ['Konzert, Sport', 'Festival', 'Berg', 'Ausflug, Führung, Tour', 'Kultur', undefined]) expect(topicOfLabel(l)).toBeUndefined();
   });
   it('gives no features to an empty title', () => expect(features('')).toEqual([]));
 });
@@ -135,15 +141,35 @@ describe('checking stored events', () => {
 
 describe('exam', () => {
   const real = Array.from({ length: 100 }, (_, i) => `Konzert Nummer${i} Kirchplatz`);
+  const school = freshlySchooled();
   it('may not reject until it has proved itself', () => {
-    expect(mayReject(wronglyRejected(seedSense(), real.slice(0, 10)))).toBe(false);
-    expect(mayReject(wronglyRejected(seedSense(), real))).toBe(true);
+    expect(cutoff(school.sense, real.slice(0, 10))).toBe(0);
+    expect(cutoff(school.sense, real)).toBeGreaterThan(0);
   });
-  it('loses the right to reject once it throws out real events', () => {
-    const bad = seedSense();
-    for (let i = 0; i < 4000; i++) bad.train(features(real[i % 100]), false);
-    expect(wronglyRejected(bad, real)).toBeGreaterThan(0.9);
-    expect(mayReject(wronglyRejected(bad, real))).toBe(false);
+  it('may throw out next to nothing once it mistakes real events for none', () => {
+    const bad = new Sense();
+    for (let i = 0; i < 2000; i++) bad.train(real[i % 100], false, 1);
+    const line = cutoff(bad, real);
+    expect(real.filter(t => bad.score(t) < line).length).toBeLessThanOrEqual(1);
+  });
+  it('passes the exam after school', () => {
+    const line = cutoff(school.sense, EXAM.filter(q => q.real).map(q => q.title));
+    const m = sitExam(school.topic, school.sense, EXAM, line, t => isNotAnEvent(t));
+    expect(m.topics).toBeGreaterThan(0.75);
+    expect(m.junk).toBeGreaterThan(0.33);
+    expect(m.lost).toBeLessThanOrEqual(0.01);
+  });
+  it('never studies an exam question', () => {
+    const asked = new Set(EXAM.map(q => q.title.toLowerCase()));
+    expect(book.teach.filter(([t]) => asked.has(t.toLowerCase()))).toEqual([]);
+    expect(takeNotes([], [{ title: EXAM[0].title, topic: 'music' }])).toEqual([]);
+  });
+  it('writes down each answer once, the newest wins, and does not grow for ever', () => {
+    const notes = takeNotes([['Blorptag', 'm']], [{ title: 'blorptag', topic: 'sports' }, { title: 'Zxqv', topic: 'art' }]);
+    expect(notes).toEqual([['blorptag', 's'], ['Zxqv', 'a']]);
+    const many = takeNotes(notes, Array.from({ length: NOTES_KEPT }, (_, i) => ({ title: `Titel ${i}x`, topic: 'food' as const })));
+    expect(many).toHaveLength(NOTES_KEPT);
+    expect(many.some(n => n[0] === 'Zxqv')).toBe(false);
   });
   it('keeps about a fifth back, always the same ones', () => {
     const n = real.filter(isExamQuestion).length;

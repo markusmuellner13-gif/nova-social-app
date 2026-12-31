@@ -12,15 +12,17 @@ import { toApiPost, type CrawledEvent } from '@/lib/sources/webCrawler';
 import { validateBatch } from '@/lib/eventValidation';
 import { curate } from '@/lib/brain/curator';
 import type { Town } from '@/lib/brain/towns';
-import { deleteEvents, dropStored, postToRow, readUpcoming, readTopicExamples, storedIds, upsertEvents, type EventRow } from '@/lib/eventsDb';
+import { deleteEvents, dropStored, postToRow, readUpcoming, storedIds, upsertEvents, type EventRow } from '@/lib/eventsDb';
 import { photosOnSite } from '@/lib/pagePhoto';
-import { features, linkFeatures, OnlineModel, seedLinkModel } from './model';
+import { linkFeatures, OnlineModel, seedLinkModel } from './model';
 import { hours, loadShard, loadState, METHOD, remember, saveShard, saveState, shardOf, SHARDS, takeShards, writeDiary, type Shard } from './memory';
 import { checkEvents } from './check';
-import { EXAM_SIZE, gotWorse, isExamQuestion, mayReject, topicMarks, wronglyRejected } from './exam';
-import { isCancelled, isNotAnEvent, soundsLikeNoEvent, TOPICS, TopicModel } from './topic';
+import { cutoff, gotWorse, isExamQuestion, sitExam } from './exam';
+import { EXAM, mayTeach, study, takeNotes } from './school';
+import { isCancelled, isNotAnEvent, Sense, TopicModel } from './topic';
+import { topicOfLabel, type Topic } from './words';
 import { scoutTowns, type ScoutTown } from './towns';
-import { visitSite, type VisitResult } from './visit';
+import { visitSite, type LinkChoice, type VisitResult } from './visit';
 
 const PARALLEL = 24;
 const SHARDS_PER_RUN = 2;
@@ -38,6 +40,15 @@ const LAST_START_BEFORE_END_MS = 75_000;
 const CHECK_MS = 30_000;
 const CHECK_DAYS = 8;
 const LEAST_CONFIDENCE = 0.3;
+// How often a site it knows is also asked for its home page, to learn from.
+const STUDY_SHARE = 0.35;
+// Each lesson compares the right link with this many of the most tempting others.
+const RIVALS = 8;
+// How much a lesson from outside counts, by how sure the answer is: the rules threw it
+// out; its data was published as an event; it was found where events are.
+const RULED_OUT = 0.5, PUBLISHED = 0.3, FOUND = 0.05;
+// Surer than this of something else, and the website's label is taken for a mistake.
+const SURE_OTHERWISE = 0.9;
 
 /** What a site is worth right now. Higher goes first; below 0 is not due. */
 export function priority(
@@ -105,7 +116,7 @@ function toPosts(events: CrawledEvent[], town: ScoutTown, source: string, topic:
     const about = e.description && e.description !== e.name ? `${e.description}${until}` : until ? `${e.name}.${until}` : '';
     const post = toApiPost(
       { ...e, description: about, url: e.url || source, image: e.image?.replace(/^http:/, 'https:'), organizer: e.organizer || town.city, locality: undefined },
-      i, town.city, town.country, town.lat, town.lng, topic.classify(e.name, e.description),
+      i, town.city, town.country, town.lat, town.lng, topic.classify(e.name, e.description, e.kind),
     );
     if (post) posts.push(post);
   }
@@ -114,13 +125,17 @@ function toPosts(events: CrawledEvent[], town: ScoutTown, source: string, topic:
 
 export interface ScoutReport {
   visited: number; reachable: number; productive: number; events: number; written: number;
-  lessons: number; topicLessons: number; withPhoto: number; due: number; sites: number; shards: number[];
+  lessons: number; withPhoto: number; due: number; sites: number; shards: number[];
   /** Entries from earlier runs that it now knows are no events. */
   takenBack: number;
   /** Stored events looked up again on their own pages. */
   checked: { confirmed: number; unsure: number; cancelled: number; moved: number };
-  /** Exam results, 0 to 1: categories it got right, real events it would have thrown out. */
-  marks: number | null; wrong: number | null;
+  /** Exam results, 0 to 1: categories right, non-events recognised, real events it would throw out. */
+  marks: number; junk: number; wrong: number;
+  /** Websites kept back for testing, and on how many the best-looking link was the right one. */
+  linkTest: { asked: number; first: number };
+  /** Titles whose category the website itself named, and how many of those it has noted by now. */
+  told: number; notes: number;
   /** Lessons it had to forget because they made it worse. */
   undone: string[];
   /** How far ahead it collected: less when the table is nearly full. */
@@ -138,26 +153,16 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
   const now = hours();
 
   // ── School ────────────────────────────────────────────────────────────────
-  // Ticket platforms say what kind of event each listing is. Those labels teach
-  // the classifier the words it then recognises on a village notice board.
-  let topicLessons = 0;
+  // The same exam every time, before and after the day's lessons (exam.ts).
   const undone: string[] = [];
-  const topicBefore = state.topic.toJSON(), linkBefore = state.link.toJSON();
-  const questions: { title: string; category: string }[] = [], lessons: { title: string; category: string }[] = [];
-  for (const { title, category } of await readTopicExamples([...TOPICS], 600).catch(() => [])) (isExamQuestion(title) ? questions : lessons).push({ title, category });
-  const marksBefore = topicMarks(state.topic, questions);
-  for (const { title, category } of lessons) {
-    state.topic.train(title, category);
-    state.sense.train(features(title), true, 0.5);
-    topicLessons++;
-  }
-
-  let marks = topicMarks(state.topic, questions);
-  if (gotWorse(marksBefore, marks)) { state.topic = TopicModel.from(topicBefore); marks = marksBefore; undone.push('topics'); }
-  // Only a model that recognises real events may call something "no event".
-  const realEvents = () => [...questions.map(q => q.title), ...state.exam];
-  const wrong = wronglyRejected(state.sense, realEvents());
-  const trusted = mayReject(wrong);
+  const topicBefore = state.topic.toJSON(), senseBefore = state.sense.toJSON(), linkBefore = state.link.toJSON();
+  const realOnes = EXAM.filter(q => q.real).map(q => q.title);
+  let line = cutoff(state.sense, realOnes);
+  const test = (topic: TopicModel, sense: Sense, at: number) => sitExam(topic, sense, EXAM, at, t => isNotAnEvent(t));
+  let marks = test(state.topic, state.sense, line);
+  if (state.best?.questions !== EXAM.length) state.best = { topics: marks.topics, junk: marks.junk, questions: EXAM.length };
+  // Kept until the visits are over: a lesson must not change the answers half-way.
+  const heard: { title: string; kind?: string; published: boolean }[] = [], ruledOut: string[] = [], linkTests: LinkChoice[] = [];
 
   // ── Choosing where to go ──────────────────────────────────────────────────
   const towns = scoutTowns();
@@ -186,8 +191,9 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
 
   const ahead = daysAhead(opts.room);
   const report: ScoutReport = {
-    visited: 0, reachable: 0, productive: 0, events: 0, written: 0, lessons: 0, topicLessons, withPhoto: 0, takenBack: 0,
-    checked: { confirmed: 0, unsure: 0, cancelled: 0, moved: 0 }, marks, wrong, undone,
+    visited: 0, reachable: 0, productive: 0, events: 0, written: 0, lessons: 0, withPhoto: 0, takenBack: 0,
+    checked: { confirmed: 0, unsure: 0, cancelled: 0, moved: 0 }, marks: marks.topics, junk: marks.junk, wrong: marks.lost, undone,
+    linkTest: { asked: 0, first: 0 }, told: 0, notes: state.notes.length,
     due: queue.length, sites: towns.length, shards: shardIds, examples: [], totals: {}, daysAhead: ahead, confidence: 0,
   };
 
@@ -220,19 +226,18 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
       const shard = shards.get(shardOf(town.website))!;
       let r: VisitResult;
       try {
-        r = await visitSite({ website: town.website, country: town.country, today, known: shard[town.website]?.u }, state.link);
+        r = await visitSite({ website: town.website, country: town.country, today, known: shard[town.website]?.u, study: Math.random() < STUDY_SHARE }, state.link);
       } catch { continue; }
       report.visited++;
       if (r.reachable) report.reachable++;
-      report.lessons += r.lessons;
-      for (const t of r.rejected) if (!isCancelled(t)) state.sense.train(features(t), false);
+      // One website in five is never learned from, only used to see whether it learns.
+      if (r.choice && isExamQuestion(town.website)) linkTests.push(r.choice);
+      else if (r.choice) report.lessons += teachLink(state.link, r.choice);
+      ruledOut.push(...r.rejected.filter(t => !isCancelled(t)));
       const likely = dropRoutine(r.events).filter(e => !isNotAnEvent(e.name, e.startDate));
-      const events = likely.filter(e => !(trusted && soundsLikeNoEvent(state.sense, e.name))).slice(0, MAX_EVENTS_PER_SITE);
+      const events = likely.filter(e => state.sense.score(e.name) >= line).slice(0, MAX_EVENTS_PER_SITE);
       // From before the model had its say: what it wrongly rejects is what it must hear about.
-      if (r.published > 0) for (const e of likely.slice(0, 5)) {
-        if (!isExamQuestion(e.name)) state.sense.train(features(e.name), true);
-        else if (!state.exam.includes(e.name)) state.exam.push(e.name);
-      }
+      for (const e of likely.slice(0, 12)) heard.push({ title: e.name, kind: e.kind, published: r.published > 0 });
 
       shard[town.website] = remember(shard[town.website], { source: r.source, events: events.length, reachable: r.reachable }, now);
       const c = (state.countries[town.country] ??= [0, 0]);
@@ -256,9 +261,31 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
 
   // ── Second thoughts ───────────────────────────────────────────────────────
   // Read again, with what it knows now, some of what it stored earlier.
-  const stillTrusted = trusted && mayReject(wronglyRejected(state.sense, realEvents()));
+  // First the lessons. Answers that websites gave go into the notes, and book and notes
+  // are studied once more. It does not learn from its own guesses: tried over 150 runs,
+  // that added nothing, and without the book it went from 80% right to 60%.
+  const told: { title: string; topic: Topic }[] = [];
+  for (const { title, kind, published } of heard) {
+    const topic = topicOfLabel(kind);
+    if (topic) {
+      const own = state.topic.guess(title);
+      if (own.topic === topic || own.sure < SURE_OTHERWISE) told.push({ title, topic });
+    }
+    if (mayTeach(title)) state.sense.train(title, true, published ? PUBLISHED : FOUND);
+  }
+  for (const t of new Set(ruledOut)) if (mayTeach(t)) state.sense.train(t, false, RULED_OUT);
+  const notesBefore = state.notes;
+  state.notes = takeNotes(state.notes, told);
+  study(state.topic, state.sense, state.notes);
+  line = cutoff(state.sense, realOnes);
+  const after = test(state.topic, state.sense, line);
+  if (gotWorse(state.best.topics, after.topics)) { state.topic = TopicModel.from(topicBefore)!; state.notes = notesBefore; undone.push('categories'); } else marks = { ...marks, topics: after.topics };
+  if (gotWorse(state.best.junk, after.junk)) { state.sense = Sense.from(senseBefore)!; line = cutoff(state.sense, realOnes); undone.push('non-events'); } else marks = { ...marks, junk: after.junk, lost: after.lost };
+  state.best = { topics: Math.max(state.best.topics, marks.topics), junk: Math.max(state.best.junk, marks.junk), questions: EXAM.length };
+  Object.assign(report, { marks: marks.topics, junk: marks.junk, wrong: marks.lost, told: told.length, notes: state.notes.length });
+
   const again = await dropStored('nova_', 'scout', state.recheck, r =>
-    isNotAnEvent(r.title ?? '', r.event_date_raw ?? '') ? 'rule' : stillTrusted && soundsLikeNoEvent(state.sense, r.title ?? '') ? 'model' : false).catch(() => null);
+    isNotAnEvent(r.title ?? '', r.event_date_raw ?? '') ? 'rule' : state.sense.score(r.title ?? '') < line ? 'model' : false).catch(() => null);
   if (again) { state.recheck = again.next; report.takenBack = again.dropped; }
 
   // ── Is it still true? ─────────────────────────────────────────────────────
@@ -274,17 +301,34 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
   // ── Remembering ───────────────────────────────────────────────────────────
   const t = state.totals;
   t.visits += report.visited; t.productive += report.productive; t.events += report.events; t.written += report.written; t.runs++;
-  state.diary = writeDiary(state.diary, today, { visits: report.visited, productive: report.productive, written: report.written, lessons: report.lessons, marks, wrong });
-  report.confidence = confidence(state.link);
-  if (report.confidence < LEAST_CONFIDENCE) {
-    const before = OnlineModel.from(linkBefore);
-    state.link = before && confidence(before) >= LEAST_CONFIDENCE ? before : seedLinkModel();
+  const linksBefore = OnlineModel.from(linkBefore);
+  report.linkTest = { asked: linkTests.length, first: linkTests.filter(c => picksRight(state.link, c)).length };
+  if (linksBefore && linkTests.length >= 20 && linkTests.filter(c => picksRight(linksBefore, c)).length > report.linkTest.first + linkTests.length * 0.1) {
+    state.link = linksBefore;
     undone.push('links');
   }
-  state.exam = state.exam.slice(-EXAM_SIZE);
+  state.diary = writeDiary(state.diary, today, { visits: report.visited, productive: report.productive, written: report.written, lessons: report.lessons, marks: report.marks, wrong: report.wrong, junk: report.junk, ...report.linkTest });
+  report.confidence = confidence(state.link);
+  if (report.confidence < LEAST_CONFIDENCE) {
+    state.link = linksBefore && confidence(linksBefore) >= LEAST_CONFIDENCE ? linksBefore : seedLinkModel();
+    undone.push('links');
+  }
   await Promise.all([saveState(state), ...shardIds.map(n => saveShard(n, shards.get(n)!))]);
   report.totals = { ...t, linkLessons: state.link.seen, topicLessons: state.topic.seen, senseLessons: state.sense.seen };
   return report;
+}
+
+/** The right link against its most tempting rivals. Returns how many it was compared with. */
+export function teachLink(link: OnlineModel, { right, others }: LinkChoice): number {
+  const rivals = others.map(f => [link.score(f), f] as const).sort((a, b) => b[0] - a[0]).slice(0, RIVALS);
+  for (const [, f] of rivals) link.prefer(right, f, 1 / Math.sqrt(rivals.length));
+  return rivals.length;
+}
+
+/** Would it have opened the right link first? */
+export function picksRight(link: OnlineModel, { right, others }: LinkChoice): boolean {
+  const score = link.score(right);
+  return others.every(f => link.score(f) < score);
 }
 
 /** How promising a plain "Events" link looks, over several languages. Watched, because it once fell to nothing. */

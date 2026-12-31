@@ -4,8 +4,11 @@
 // council's budget meeting. The first list below throws out what nobody goes to
 // for fun; the second gives the learning classifier a place to start from.
 
-import { features, OnlineModel, type StoredModel } from './model';
+import { Chooser, titleFeatures, type StoredChooser } from './model';
 import { fold } from './dates';
+import { topicOfLabel, TOPICS, type Topic } from './words';
+
+export { TOPICS, type Topic };
 
 // Matched against accent-free lower case, so "Müll" is "mull".
 const NOT_AN_EVENT = new RegExp([
@@ -26,6 +29,12 @@ const NOT_AN_EVENT = new RegExp([
   'anmeldeschluss', 'einreichfrist', 'deadline', 'plazo de', 'licitacion', 'przetarg', 'stellenangebot', 'stellenausschreibung', 'job (?:opening|offer)', 'bando di', 'strassensperre', 'sperre\\b', 'interruzione', 'limitazion', 'qualita dell.aria', 'accordo territoriale', 'allerta', 'odstavk', 'poplat', 'vodne', 'corte de (?:agua|luz|trafico)', 'coupure', 'enquete publique', 'road closure', 'stromabschaltung', 'probealarm', 'zivilschutz',
   // paperwork that towns post with a date on it
   'rechnungsabschluss', 'voranschlag', 'festlegung', 'risikogebiet', 'fundsache', 'fundamt', 'fundschlussel', 'kaufvertrag', 'widmung', 'flachenwidmung', 'jagdpacht', 'jahresabschluss (?:20|der gemeinde)', 'tierseuche', 'avviso', 'graduatori', 'obwieszczen', 'ogloszeni', 'zawiadomien', 'oznameni', 'bekendmaking', 'informace', 'harmonogram',
+  // the same three, as seen on town sites in 30 countries (2026-12-31)
+  '^recycling', 'recyclage', '^collectes?\\b', 'ramassage', 'entleerung', 'kehricht', 'aschentonne', 'sperrgut', '^textil$', 'kunststoff$', 'christbaumentsorg', 'vykup papier', 'bulky[- ]', 'zberny dvor', 'zberneho dvor', 'sberny dvur', 'transfer station', 'waste removal', 'tax bills?', 'water bills?',
+  'raadsavond', 'raadsinformatie', 'raad vergadert', 'kommunalbestyrels', 'kommunstyrelse', 'kommunestyre', 'hovedutvalg', 'valtuusto', 'assembleia de freguesia', 'reuniao de camara', 'conseil (?:communal|general|municipal|regional)', 'consiglio comunale', '\\bple (?:extra)?ordinari', 'pleno (?:extra)?ordinario', 'town board', 'trustees? meeting', 'sewage', 'elettor', 'kammerwahl', 'decreto', 'regulament', 'ordinance', 'stadtvertretung', 'forseningsmote', 'rozpoct?[eu]',
+  'javni poziv', 'izvjesta', 'zapisnik', 'jegyzokonyv', 'eloterjeszt', 'kozlemeny', 'palyazat', 'anunt\\b', 'processo seletivo', 'pracovn(?:ych|i) miest', 'uzavirk', 'duyuru', 'ihale', 'nobetci', 'intrerupere', 'stanovisko', 'zavazne nariaden', 'zapis zak', 'traffic regulation', 'bankstoring', 'storing b', 'uitkering',
+  'clos(?:es|ing|e) (?:early|at)', 'library clos', 'holiday hours', '^closed$', 'chiusura', 'mutter-?eltern-?beratung', '\\bberatung(?:en)?\\b', 'accesibilitat', 'accessibilit', 'webmail', 'plano municipal',
+  'continue reading', 'czytaj wiecej$', 'ctete vice', 'leggi (?:la|tutto|di piu)', 'inscribite', 'view on facebook', 'search (?:news|and views)', 'events search', 'navegacion de', 'vyhledav', 'vyhladav', '\\brechercher$', 'follow (?:us )?on', 'collapse all', 'event details', '^date trigger', '^optional$', '^descrizione$', '^documenti$', '^information(?:en)?$', '^immagine$', '^data fine$', '^fine evento$', '^aktual\\p{L}*$',
   // adverts for the website's own maker
   'gem2go', 'gemdat', 'psc fachmesse', 'stadtetag', 'kommunalmesse',
   // site furniture
@@ -104,89 +113,51 @@ export function isNotAnEvent(title: string, date = ''): boolean {
 }
 
 // ── The learned half of the same question ────────────────────────────────────
-// The list above knows the words somebody thought of. This model sees what it
-// rejects and what published event data accepts, and picks up the rest itself:
-// that "Ablesung" keeps bad company, in languages nobody wrote a list for.
-const SENSE_MIN_EXAMPLES = 3_000;
+// The list above knows the words somebody thought of. This model learned from a
+// thousand titles sorted by hand (lessons.json), and goes on learning from what the
+// list rejects and what published event data accepts.
 
-export function seedSense(): OnlineModel { return new OnlineModel(undefined, 1.5); }
+const NO_EVENT = 0, REAL = 1;
 
-export function soundsLikeNoEvent(model: OnlineModel, title: string): boolean {
-  return model.seen >= SENSE_MIN_EXAMPLES && model.score(features(title)) < 0.2;
+export class Sense {
+  constructor(readonly model = new Chooser(2)) {}
+  /** How sure it is that this is something to go to, 0 to 1. */
+  score(title: string): number { return this.model.odds(titleFeatures(title))[REAL]; }
+  train(title: string, real: boolean, rate: number): void { this.model.train(titleFeatures(title), real ? REAL : NO_EVENT, rate); }
+  get seen(): number { return this.model.seen; }
+  toJSON(): StoredChooser { return this.model.toJSON(); }
+  static from(raw: StoredChooser | null | undefined): Sense | null { const m = Chooser.from(raw, 2); return m && new Sense(m); }
 }
 
 // ── Category ─────────────────────────────────────────────────────────────────
 
-export const TOPICS = ['music', 'sports', 'art', 'food', 'community', 'fitness', 'outdoors'] as const;
-export type Topic = typeof TOPICS[number];
+/** Less sure than this, and the listing stays a plain "event". */
+const SURE_ENOUGH = 0.4;
 
-const TOPIC_SEEDS: Record<Topic, string> = {
-  music: `konzert konzerte neujahrskonzert concert concerto concierto concerto koncert konsert konsertti band live musik music musica musique orchester
-   orchestra blaskapelle musikverein chor choir coro jazz rock blues dj party disco karaoke song opera oper operette gala fado flamenco singen
-   liederabend musikkapelle philharmonie chorkonzert adventkonzert fruhlingskonzert recital festival openair clubbing tanz ball`,
-  sports: `turnier tournament torneo tournoi match spiel fussball football calcio futbol soccer basketball volleyball tennis eishockey hockey rugby
-   lauf marathon halbmarathon run race rennen skirennen slalom cup meisterschaft championship campionato radrennen triathlon biathlon schwimmen
-   stocksport eisstock schach golf turnen karate`,
-  art: `ausstellung vernissage exhibition mostra exposition exposicion exposicao tentoonstelling wystawa vystava theater theatre teatro kabarett
-   comedy lesung reading film kino cinema museum galerie gallery kunst art arte culture kultur puppentheater musical ballett ballet cabaret
-   buchprasentation vortrag lecture conferenza conference spectacle`,
-  food: `weinfest wein wine vino vin heuriger heurigen markt market mercato mercatino marche mercado bauernmarkt farmers wochenmarkt flohmarkt
-   christkindlmarkt weihnachtsmarkt adventmarkt christmas-market genuss kulinarik food essen fruhstuck brunch dinner sagra degustation bier beer
-   bierfest grillfest punsch gluhwein kirtag oktoberfest tasting kochkurs fischessen`,
-  community: `fest dorffest stadtfest feuerwehrfest feuerwehr pfarrfest sommerfest kirchweih kermesse fete fiesta festa sagra fasching faschingsumzug
-   maskenball karneval carnival carnevale krampus perchten nikolo maibaum sonnwend osterfeuer umzug parade kinderfest kinder children family familien
-   senioren treffen meetup charity benefiz story-time storytime storywalk craft basteln spielenachmittag workshop kurs neujahrsempfang frauen verein bingo
-   silvesterparty feuerwerk fireworks messe gottesdienst sternsinger`,
-  fitness: `yoga pilates zumba fitness gymnastik turnkurs workout training meditation qigong tai-chi stretching rueckenfit aerobic`,
-  outdoors: `wanderung wandertag wandern hike hiking walk spaziergang schneeschuhwanderung fackelwanderung escursione randonnee balade senderismo
-   radtour bike nature natur garden garten naturfuhrung wildlife vogel birding ski skitour rodeln mountain berg nachtwachterfuhrung`,
-};
-
-/** Seven little models, one per topic, plus "none of them" → a plain event. */
 export class TopicModel {
-  readonly models: Record<Topic, OnlineModel>;
-  constructor(models?: Partial<Record<Topic, OnlineModel>>) {
-    this.models = {} as Record<Topic, OnlineModel>;
-    for (const t of TOPICS) this.models[t] = models?.[t] ?? seedTopic(t);
+  constructor(readonly model = new Chooser(TOPICS.length)) {}
+
+  /** The most likely topic of a title, and how sure it is. */
+  guess(title: string, description = ''): { topic: Topic; sure: number } {
+    const odds = this.model.odds(titleFeatures(title));
+    // The title says what it is; the description only settles what the title leaves open.
+    if (description) this.model.odds(titleFeatures(description.slice(0, 300))).forEach((o, k) => { odds[k] = 0.8 * odds[k] + 0.2 * o; });
+    const best = odds.indexOf(Math.max(...odds));
+    return { topic: TOPICS[best], sure: odds[best] };
   }
 
-  classify(title: string, description = ''): Topic | 'events' {
-    const f = features(title);
-    const d = features(description.slice(0, 300));
-    let best: Topic | 'events' = 'events', bestScore = 0.5;
-    for (const t of TOPICS) {
-      // The title says what it is; the description only helps a little.
-      const s = this.models[t].score(f) + (d.length ? 0.15 * (this.models[t].score(d) - 0.12) : 0);
-      if (s > bestScore) { best = t; bestScore = s; }
-    }
-    return best;
+  /** `label` is what the website itself calls it, when it does. */
+  classify(title: string, description = '', label?: string): Topic | 'events' {
+    const told = topicOfLabel(label);
+    if (told) return told;
+    if (titleFeatures(title).length === 0) return 'events';
+    const { topic, sure } = this.guess(title, description);
+    return sure >= SURE_ENOUGH ? topic : 'events';
   }
 
-  train(title: string, topic: string): void {
-    const f = features(title);
-    for (const t of TOPICS) this.models[t].train(f, t === topic, t === topic ? 1 : 0.4);
-  }
+  train(title: string, topic: Topic, rate: number): void { this.model.train(titleFeatures(title), TOPICS.indexOf(topic), rate); }
 
-  get seen(): number { return this.models.music.seen; }
-
-  toJSON(): Record<string, StoredModel> {
-    return Object.fromEntries(TOPICS.map(t => [t, this.models[t].toJSON()]));
-  }
-
-  static from(raw: Record<string, StoredModel> | null | undefined): TopicModel {
-    const m: Partial<Record<Topic, OnlineModel>> = {};
-    if (raw) for (const t of TOPICS) { const got = OnlineModel.from(raw[t]); if (got) m[t] = got; }
-    return new TopicModel(m);
-  }
-}
-
-function seedTopic(t: Topic): OnlineModel {
-  const m = new OnlineModel(undefined, -2);
-  for (const w of TOPIC_SEEDS[t].split(/\s+/)) {
-    const whole = features(w)[0];
-    if (whole !== undefined) m.weights[whole] = 2.6;
-    // Beginnings and endings carry the compounds: "Feuerwehr|fest", "Neujahrs|konzert".
-    for (const i of features(w).slice(1)) m.weights[i] = Math.max(m.weights[i], 1.1);
-  }
-  return m;
+  get seen(): number { return this.model.seen; }
+  toJSON(): StoredChooser { return this.model.toJSON(); }
+  static from(raw: StoredChooser | null | undefined): TopicModel | null { const m = Chooser.from(raw, TOPICS.length); return m && new TopicModel(m); }
 }

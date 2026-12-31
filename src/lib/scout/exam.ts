@@ -1,19 +1,20 @@
 // What keeps the scout's learning honest.
 //
 // A model that teaches itself can also teach itself nonsense, and it did: it once
-// learned that no link is worth opening. So nothing it learns is taken on trust.
-// One real event in five is never used for teaching, only for testing. Before the
-// scout may throw anything out on its own judgement it has to show, on those, that
-// it doesn't throw out real events; and a lesson that makes it worse is undone.
+// learned that no link is worth opening, and its first exam asked only easy
+// questions, so it passed while filing council meetings under music. Now the
+// questions are real titles from town websites, the same ones every time, and
+// anything it learned that costs it marks is forgotten again.
 
-import type { OnlineModel } from './model';
-import { soundsLikeNoEvent, type TopicModel } from './topic';
+import type { ExamTitle } from './school';
+import type { Sense, TopicModel } from './topic';
 
+/** Of a thousand real events it may throw out at most five: losing one is worse than keeping a notice. */
+const MAX_WRONG = 0.005;
 const MIN_QUESTIONS = 60;
-/** More real events than this wrongly thrown out, and it may throw out none. */
-const MAX_WRONG = 0.02;
-const MAX_WORSE = 0.05;
-export const EXAM_SIZE = 400;
+/** Never called "no event" when it is at least this sure that it is one. */
+const NEVER_ABOVE = 0.45;
+const SLACK = 0.01;
 
 /** Is this one of the titles kept back for testing? Always the same answer for the same title. */
 export function isExamQuestion(title: string): boolean {
@@ -22,19 +23,41 @@ export function isExamQuestion(title: string): boolean {
   return h % 5 === 0;
 }
 
-/** The share of real events the model would throw out; null when there are too few to tell. */
-export function wronglyRejected(sense: OnlineModel, realEvents: string[]): number | null {
-  if (realEvents.length < MIN_QUESTIONS) return null;
-  return realEvents.filter(t => soundsLikeNoEvent(sense, t)).length / realEvents.length;
+/**
+ * Below which score the scout may call a title "no event": as high as it can go
+ * while throwing out no more than one real event in two hundred. The better it tells
+ * them apart, the more it may do. 0 when it has not proved anything: reject nothing.
+ */
+export function cutoff(sense: Sense, realEvents: string[]): number {
+  if (realEvents.length < MIN_QUESTIONS) return 0;
+  const scores = realEvents.map(t => sense.score(t)).sort((a, b) => a - b);
+  return Math.min(NEVER_ABOVE, scores[Math.floor(scores.length * MAX_WRONG)]);
 }
 
-export const mayReject = (wrong: number | null): boolean => wrong !== null && wrong <= MAX_WRONG;
-
-/** The share of listings it files under the category their own platform gave them. */
-export function topicMarks(topic: TopicModel, questions: { title: string; category: string }[]): number | null {
-  if (questions.length < MIN_QUESTIONS) return null;
-  return questions.filter(q => topic.classify(q.title) === q.category).length / questions.length;
+export interface Marks {
+  /** Real events filed under a right category, 0 to 1. */
+  topics: number;
+  /** Entries that are no event and were recognised, by rule or by model. */
+  junk: number;
+  /** Real events it would have thrown out. */
+  lost: number;
 }
 
-export const gotWorse = (before: number | null, after: number | null): boolean =>
-  before !== null && after !== null && after < before - MAX_WORSE;
+export function sitExam(
+  topic: TopicModel, sense: Sense, exam: ExamTitle[], line: number, byRule: (title: string) => boolean,
+): Marks {
+  const rejected = (t: string) => byRule(t) || sense.score(t) < line;
+  const real = exam.filter(q => q.real), junk = exam.filter(q => q.junk);
+  const share = (list: ExamTitle[], ok: (q: ExamTitle) => boolean) => Math.round(1000 * list.filter(ok).length / Math.max(1, list.length)) / 1000;
+  return {
+    topics: share(real, q => q.topics.includes(topic.classify(q.title))),
+    junk: share(junk, q => rejected(q.title)),
+    lost: share(real, q => rejected(q.title)),
+  };
+}
+
+/**
+ * Compared with the best it has ever done, not with the last run: a little worse
+ * each time would otherwise pass every time.
+ */
+export const gotWorse = (best: number | null | undefined, now: number): boolean => typeof best === 'number' && now < best - SLACK;

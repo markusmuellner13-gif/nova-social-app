@@ -9,6 +9,7 @@
 // inside the app, costs nothing per call and depends on no other company's AI.
 
 import { fold } from './dates';
+import { wordClues } from './words';
 
 export const DIM = 16384;
 
@@ -30,6 +31,26 @@ export function features(text: string, prefix = ''): number[] {
     out.add(hash(`${prefix}${w}`) % DIM);
     if (w.length >= 7) out.add(hash(`${prefix}^${w.slice(0, 5)}`) % DIM);
     if (w.length >= 9) out.add(hash(`${prefix}$${w.slice(-6)}`) % DIM);
+  }
+  return [...out];
+}
+
+// One known word has to stand up to dozens of letter pieces: without this "Zumba" was
+// recognised and still outvoted.
+const CLUE_WEIGHT = 10;
+
+/**
+ * A title in more detail: its words, the three- and four-letter pieces they are made
+ * of, and what those words are known to mean. The pieces are what carries over to
+ * words never seen before: "Sommernachtskonzert", "koncertu", "konserttiin".
+ */
+export function titleFeatures(title: string): number[] {
+  const out = new Set(features(title));
+  const words = fold(title).split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 1 && !/^\d+$/.test(w));
+  for (const w of words.slice(0, 40)) {
+    const framed = `<${w}>`;
+    for (const n of [3, 4]) for (let i = 0; i + n <= framed.length; i++) out.add(hash(`#${framed.slice(i, i + n)}`) % DIM);
+    for (const clue of wordClues(w)) for (let n = 0; n < CLUE_WEIGHT; n++) out.add(hash(`@${n}${clue}`) % DIM);
   }
   return [...out];
 }
@@ -68,37 +89,95 @@ export class OnlineModel {
   }
 
   /**
-   * One example where "no" is far more common than "yes". Nine links in ten lead
-   * to no events, even good ones. Taught plainly, the model concluded that no link
-   * is worth opening: after 500 lessons "Events" had gone from 0.90 to 0.16, and the
-   * scout stopped looking. Here both answers carry the same total weight, so a
-   * score says "better or worse than the usual link".
+   * Two links from the same website, the better one first. This is how links are
+   * learned: a town without any events says nothing about the word "Events", but
+   * where one link led to the calendar, it was better than the ones beside it.
    */
-  trainBalanced(f: number[], label: boolean): void {
-    if (f.length === 0) return;
-    this.share += ((label ? 1 : 0) - this.share) * 0.01;
-    const share = Math.max(0.05, Math.min(0.95, this.share));
-    this.train(f, label, label ? 0.5 / share : 0.5 / (1 - share));
+  prefer(better: number[], worse: number[], importance = 1): void {
+    if (better.length === 0 || worse.length === 0) return;
+    const sum = (f: number[]) => f.reduce((z, i) => z + this.weights[i], 0);
+    const rate = Math.max(0.03, 0.4 / Math.sqrt(1 + this.seen / 200)) * importance;
+    const step = rate * (1 - sigmoid(sum(better) - sum(worse)));
+    const move = (f: number[], by: number) => { for (const i of f) this.weights[i] = Math.max(-6, Math.min(6, this.weights[i] + by / Math.sqrt(f.length))); };
+    move(better, step);
+    move(worse, -step);
+    this.seen++;
   }
 
   toJSON(): StoredModel {
-    // Two bytes per weight: a thousandth is far finer than the model needs.
-    const b = Buffer.alloc(DIM * 2);
-    for (let i = 0; i < DIM; i++) b.writeInt16LE(Math.round(this.weights[i] * 1000), i * 2);
-    return { w: b.toString('base64'), b: this.bias, n: this.seen, s: this.share };
+    return { w: packWeights(this.weights), b: this.bias, n: this.seen, s: this.share };
   }
 
   static from(raw: StoredModel | null | undefined): OnlineModel | null {
-    if (!raw || typeof raw.w !== 'string') return null;
-    const b = Buffer.from(raw.w, 'base64');
-    if (b.byteLength !== DIM * 2) return null;
-    const w = new Float32Array(DIM);
-    for (let i = 0; i < DIM; i++) w[i] = b.readInt16LE(i * 2) / 1000;
-    if (!Number.isFinite(raw.b)) return null;
+    const w = unpackWeights(raw?.w);
+    if (!raw || !w || !Number.isFinite(raw.b)) return null;
     return new OnlineModel(w, raw.b, raw.n || 0, Number.isFinite(raw.s) ? raw.s : undefined);
   }
 }
 
+/** Two bytes per weight: a thousandth is far finer than the models need. */
+function packWeights(weights: Float32Array): string {
+  const b = Buffer.alloc(DIM * 2);
+  for (let i = 0; i < DIM; i++) b.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(weights[i] * 1000))), i * 2);
+  return b.toString('base64');
+}
+
+function unpackWeights(text: unknown): Float32Array | null {
+  if (typeof text !== 'string') return null;
+  const b = Buffer.from(text, 'base64');
+  if (b.byteLength !== DIM * 2) return null;
+  return Float32Array.from({ length: DIM }, (_, i) => b.readInt16LE(i * 2) / 1000);
+}
+
+/**
+ * Picks one of several answers. All of them are learned together, so "Konzert" is
+ * not only music but also, by the same lesson, not sport.
+ */
+export class Chooser {
+  readonly weights: Float32Array[];
+  readonly bias: number[];
+  seen = 0;
+
+  constructor(readonly answers: number, weights?: Float32Array[], bias?: number[], seen = 0) {
+    this.weights = weights ?? Array.from({ length: answers }, () => new Float32Array(DIM));
+    this.bias = bias ?? Array<number>(answers).fill(0);
+    this.seen = seen;
+  }
+
+  /** How likely each answer is; together they make 1. */
+  odds(f: number[]): number[] {
+    const scale = 1 / Math.sqrt(f.length || 1);
+    const z = this.weights.map((w, k) => this.bias[k] + scale * f.reduce((s, i) => s + w[i], 0));
+    const top = Math.max(...z);
+    const e = z.map(x => Math.exp(x - top));
+    const sum = e.reduce((x, y) => x + y, 0);
+    return e.map(x => x / sum);
+  }
+
+  train(f: number[], answer: number, rate: number): void {
+    if (f.length === 0) return;
+    const odds = this.odds(f), scale = 1 / Math.sqrt(f.length);
+    for (let k = 0; k < this.answers; k++) {
+      const step = rate * ((k === answer ? 1 : 0) - odds[k]);
+      this.bias[k] += step * 0.1;
+      const w = this.weights[k];
+      // A touch of forgetting keeps one odd lesson from standing for ever.
+      for (const i of f) w[i] = Math.max(-30, Math.min(30, w[i] + step * scale - FORGET * rate * w[i]));
+    }
+    this.seen++;
+  }
+
+  toJSON(): StoredChooser { return { w: this.weights.map(packWeights), b: this.bias, n: this.seen }; }
+
+  static from(raw: StoredChooser | null | undefined, answers: number): Chooser | null {
+    if (!raw || !Array.isArray(raw.w) || raw.w.length !== answers || !Array.isArray(raw.b) || raw.b.length !== answers || !raw.b.every(Number.isFinite)) return null;
+    const w = raw.w.map(unpackWeights);
+    return w.every(x => x !== null) ? new Chooser(answers, w as Float32Array[], [...raw.b], raw.n || 0) : null;
+  }
+}
+
+const FORGET = 1e-4;
+export interface StoredChooser { w: string[]; b: number[]; n: number }
 export interface StoredModel { w: string; b: number; n: number; s?: number }
 
 // ── Which link leads to the events? ──────────────────────────────────────────

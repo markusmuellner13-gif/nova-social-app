@@ -23,7 +23,8 @@ export async function GET(request: NextRequest) {
   const people = await loadLearnedTowns(80).catch(() => []);
   const report = await runScout({ budgetMs: BUDGET_MS, people, room, nearRoom });
   console.log(`[scout] ${report.visited} sites (${report.reachable} reached), ${report.productive} with events, ${report.written} written, ${report.takenBack} taken back, ${report.lessons} lessons, confidence ${report.confidence}, room ${room}, ${report.daysAhead} days ahead`);
-  console.log(`[scout/check] ${JSON.stringify(report.checked)}, categories right ${report.marks}, real events misjudged ${report.wrong}`);
+  console.log(`[scout/check] ${JSON.stringify(report.checked)}`);
+  console.log(`[scout/exam] categories right ${report.marks}, non-events recognised ${report.junk}, real events misjudged ${report.wrong}, right link first ${report.linkTest.first} of ${report.linkTest.asked}, ${report.told} answers from websites (${report.notes} noted)`);
   if (report.undone.length) console.warn(`[scout/undone] forgot this run's lessons about ${report.undone.join(' and ')}: they made it worse`);
   if (report.visited >= 40 && report.productive === 0) {
     console.error(`[scout/barren] ${report.visited} sites visited, no events found on any of them`);
