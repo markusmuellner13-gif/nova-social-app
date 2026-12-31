@@ -15,6 +15,8 @@ export interface VisitInput {
   today: string;
   /** Where the events were last time. */
   known?: string;
+  /** Also open the home page of a site it knows, to learn which link leads there. */
+  study?: boolean;
 }
 
 export interface VisitResult {
@@ -23,14 +25,18 @@ export interface VisitResult {
   /** The page they were on. */
   source?: string;
   pages: number;
-  /** Links judged and whether they turned out to lead to events. */
-  lessons: number;
+  /** The home page's links, when one of them turned out to lead to the events. */
+  choice?: LinkChoice;
   /** Titles it threw out as not being events. */
   rejected: string[];
   /** How many events came from published, machine-readable data. */
   published: number;
 }
 
+/** What a home page offered: the link that led to the events, and the likeliest others. */
+export interface LinkChoice { right: number[]; others: number[][] }
+
+const OTHERS = 40;
 const PAGES_PER_VISIT = 5;
 const ENOUGH = 3;
 const MIN_SCORE = 0.25;
@@ -64,7 +70,7 @@ export function otherAddress(website: string): string | null {
   } catch { return null; }
 }
 
-interface Link { url: string; f: number[]; score: number }
+interface Link { url: string; f: number[]; score: number; /** The home page link this one was reached through. */ via?: Link }
 
 function linksOn(page: Page, model: OnlineModel, seen: Set<string>): Link[] {
   let root;
@@ -117,7 +123,7 @@ const calendarFile = (html: string, base: string): string | null => {
 
 export async function visitSite(input: VisitInput, model: OnlineModel): Promise<VisitResult> {
   const { country, today } = input;
-  const result: VisitResult = { reachable: false, events: [], pages: 0, lessons: 0, rejected: [], published: 0 };
+  const result: VisitResult = { reachable: false, events: [], pages: 0, rejected: [], published: 0 };
   const seen = new Set<string>();
   let robots: Robots = () => true;
 
@@ -144,11 +150,24 @@ export async function visitSite(input: VisitInput, model: OnlineModel): Promise<
   try { start = new URL(input.website); } catch { return result; }
   robots = await getRobots(start.origin);
 
+  const learnFrom = (links: Link[], right: Link | undefined, alsoGood: Set<string>) => {
+    const others = links.filter(l => l !== right && l.f.length > 0 && !alsoGood.has(pageKey(l.url))).slice(0, OTHERS).map(l => l.f);
+    if (right?.f.length && others.length) result.choice = { right: right.f, others };
+  };
+
   // Been here before: straight to the page that had the events.
   if (input.known) {
     const page = await open(input.known);
     if (page) keep(read(page), input.known);
-    if (result.events.length > 0) return result;
+    if (result.events.length > 0) {
+      const front = input.study && result.events.length >= 2 ? await open(input.website) : null;
+      if (front) {
+        const links = linksOn(front, model, new Set([pageKey(front.url)]));
+        const right = pageKey(input.known);
+        learnFrom(links, links.find(l => pageKey(l.url) === right), new Set());
+      }
+      return result;
+    }
   }
 
   let home = await open(input.website);
@@ -164,7 +183,10 @@ export async function visitSite(input: VisitInput, model: OnlineModel): Promise<
   // The home page's own teaser list is a last resort, so it is read but does
   // not end the search.
   const teaser = read(home, true);
-  let queue = linksOn(home, model, seen);
+  const offered = linksOn(home, model, seen);
+  const good = new Set<string>();
+  let best: Link | undefined;
+  let queue = [...offered];
   let tried = 0;
   while (queue.length && result.events.length < ENOUGH && result.pages < PAGES_PER_VISIT) {
     const link = queue.shift()!;
@@ -173,9 +195,8 @@ export async function visitSite(input: VisitInput, model: OnlineModel): Promise<
     const page = await open(link.url);
     if (!page) continue;
     const events = read(page);
-    // The lesson: did this link lead to events? This is what it learns from.
-    model.trainBalanced(link.f, events.length >= 2);
-    result.lessons++;
+    if (events.length >= 2) good.add(pageKey((link.via ?? link).url));
+    if (events.length >= 2 && events.length > result.events.length) best = link.via ?? link;
     keep(events, link.url);
     if (events.length < ENOUGH) {
       const ics = calendarFile(page.body, page.url);
@@ -184,9 +205,11 @@ export async function visitSite(input: VisitInput, model: OnlineModel): Promise<
       // "Leisure" often leads to "Events": look one level further in.
       const deeper = linksOn(page, model, seen).filter(l => l.score > 0.5).slice(0, 6);
       const listed = new Set(queue.map(l => l.url));
-      queue = [...queue, ...deeper.filter(l => !listed.has(l.url))].sort((a, b) => b.score - a.score);
+      queue = [...queue, ...deeper.filter(l => !listed.has(l.url)).map(l => ({ ...l, via: link.via ?? link }))].sort((a, b) => b.score - a.score);
     }
   }
+  // The lesson: of all the links here, this is the one that led to events.
+  learnFrom(offered, best, good);
   if (teaser.length > result.events.length) keep(teaser, input.website);
   return result;
 }

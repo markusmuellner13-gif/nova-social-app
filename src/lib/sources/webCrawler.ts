@@ -51,11 +51,20 @@ export interface CrawledEvent {
   price?: string;
   currency?: string;
   organizer?: string;
+  /** What the page itself files it under: "Konzert", "Theater". */
+  kind?: string;
 }
 
 // ── JSON-LD walking ──────────────────────────────────────────────────────────
 
 type Json = Record<string, unknown>;
+
+// schema.org's names for the kinds, as a word the scout knows.
+const KIND_OF_TYPE: Record<string, string> = {
+  MusicEvent: 'concert', DanceEvent: 'dance', TheaterEvent: 'theatre', ComedyEvent: 'comedy', ScreeningEvent: 'film', ExhibitionEvent: 'exhibition',
+  VisualArtsEvent: 'exhibition', LiteraryEvent: 'reading', SportsEvent: 'match', FoodEvent: 'food', ChildrensEvent: 'children',
+};
+const kindOf = (t: unknown): string | undefined => (Array.isArray(t) ? t : [t]).map(x => KIND_OF_TYPE[String(x)]).find(Boolean);
 
 function typeMatches(t: unknown): boolean {
   if (typeof t === 'string') return EVENT_TYPES.has(t);
@@ -136,6 +145,7 @@ function nodeToEvent(node: Json): CrawledEvent | null {
     price: offers.price,
     currency: offers.currency,
     organizer,
+    kind: kindOf(node['@type']),
   };
 }
 

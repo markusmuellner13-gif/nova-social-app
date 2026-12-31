@@ -5,18 +5,22 @@
 // instead of everything it ever learned.
 
 import { cacheGet, cacheIncr, cacheSet } from '@/lib/serverCache';
-import { OnlineModel, seedLinkModel, type StoredModel } from './model';
-import { seedSense, TopicModel } from './topic';
+import { OnlineModel, seedLinkModel, type StoredChooser, type StoredModel } from './model';
+import { freshlySchooled, type Note } from './school';
+import { Sense, TopicModel } from './topic';
 
 /**
  * Which way of finding events a "nothing here" was reached with. Raise it when the
  * scout learns to look better: every town it gave up on is then due once more.
  */
-export const METHOD = 2;
+export const METHOD = 3;
+/** From here on, what was learned about links and countries came from a sound method. */
+const KEEP_FROM = 2;
 const DIARY_DAYS = 30;
 
 const TTL_S = 180 * 24 * 60 * 60;
 const STATE_KEY = 'nova:scout:state:v1';
+const NOTES_KEY = 'nova:scout:notes:v1';
 export const SHARDS = 64;
 const HOUR = 3_600_000;
 
@@ -34,14 +38,18 @@ export interface SiteMemory {
 }
 
 /** One day's work, kept so that getting better (or worse) can be seen. */
-export interface Day { day: string; visits: number; productive: number; written: number; lessons: number; marks?: number | null; wrong?: number | null }
+export interface Day { day: string; visits: number; productive: number; written: number; lessons: number; marks?: number | null; wrong?: number | null; junk?: number | null;
+  /** Test websites, and on how many of them the best-looking link was the right one. */
+  asked?: number; first?: number }
 
 export interface Totals { visits: number; productive: number; events: number; written: number; runs: number }
 
 export interface ScoutState {
   link: OnlineModel;
   topic: TopicModel;
-  sense: OnlineModel;
+  sense: Sense;
+  /** Answers that websites gave it, studied again every run (school.ts). */
+  notes: Note[];
   /** Country → [visits, visits that found events]. */
   countries: Record<string, [number, number]>;
   totals: Totals;
@@ -49,41 +57,46 @@ export interface ScoutState {
   /** Where re-reading its own entries left off. */
   recheck: string;
   diary: Day[];
-  /** Real events from town websites, kept back to test it with (exam.ts). */
-  exam: string[];
+  /** The most categories it ever got right in the exam, and how many questions that had. */
+  best: { topics: number; junk: number; questions: number } | null;
   /** Where checking stored events left off (check.ts). */
   check: string;
 }
 
 interface StoredState {
-  link: StoredModel; topic: Record<string, StoredModel>; sense: StoredModel;
+  link: StoredModel; kinds?: StoredChooser; real?: StoredChooser;
   countries: Record<string, [number, number]>; totals: Totals; shard: number; recheck?: string;
-  method?: number; diary?: Day[]; exam?: string[]; check?: string;
+  method?: number; diary?: Day[]; best?: ScoutState['best']; check?: string;
 }
 
 export async function loadState(): Promise<ScoutState> {
-  const raw = await cacheGet<StoredState>(STATE_KEY);
+  const [raw, kept] = await Promise.all([cacheGet<StoredState>(STATE_KEY), cacheGet<Note[]>(NOTES_KEY)]);
+  const notes = Array.isArray(kept) ? kept : [];
   // What an older method learned about links and countries is not worth keeping:
   // it was learned from pages it never opened.
-  const current = raw?.method === METHOD;
+  const current = (raw?.method ?? 0) >= KEEP_FROM;
+  const topic = TopicModel.from(raw?.kinds), sense = Sense.from(raw?.real);
+  // Both or neither: they are taught together.
+  const taught = topic && sense ? { topic, sense } : null;
   return {
     link: (current ? OnlineModel.from(raw?.link) : null) ?? seedLinkModel(),
-    topic: TopicModel.from(raw?.topic),
-    sense: OnlineModel.from(raw?.sense) ?? seedSense(),
+    ...(taught ?? freshlySchooled(notes)),
+    notes,
     countries: (current ? raw?.countries : null) ?? {},
     totals: { visits: 0, productive: 0, events: 0, written: 0, runs: 0, ...raw?.totals },
     shard: Number.isInteger(raw?.shard) ? raw!.shard % SHARDS : 0,
     recheck: raw?.recheck ?? '',
     diary: raw?.diary ?? [],
-    exam: raw?.exam ?? [],
+    best: taught ? raw?.best ?? null : null,
     check: raw?.check ?? '',
   };
 }
 
 export async function saveState(s: ScoutState): Promise<void> {
+  await cacheSet(NOTES_KEY, s.notes, TTL_S);
   await cacheSet(STATE_KEY, {
-    link: s.link.toJSON(), topic: s.topic.toJSON(), sense: s.sense.toJSON(),
-    countries: s.countries, totals: s.totals, shard: s.shard, recheck: s.recheck, method: METHOD, diary: s.diary, exam: s.exam, check: s.check,
+    link: s.link.toJSON(), kinds: s.topic.toJSON(), real: s.sense.toJSON(),
+    countries: s.countries, totals: s.totals, shard: s.shard, recheck: s.recheck, method: METHOD, diary: s.diary, best: s.best, check: s.check,
   } satisfies StoredState, TTL_S);
 }
 
@@ -96,7 +109,8 @@ export function shardOf(website: string): number {
 /** Adds a run to today's line of the diary. */
 export function writeDiary(diary: Day[], day: string, run: Omit<Day, 'day'>): Day[] {
   const last = diary.at(-1)?.day === day ? diary.at(-1)! : { day, visits: 0, productive: 0, written: 0, lessons: 0 };
-  const now: Day = { day, visits: last.visits + run.visits, productive: last.productive + run.productive, written: last.written + run.written, lessons: last.lessons + run.lessons, marks: run.marks ?? last.marks, wrong: run.wrong ?? last.wrong };
+  const plus = (a?: number, b?: number) => (a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0));
+  const now: Day = { asked: plus(last.asked, run.asked), first: plus(last.first, run.first), junk: run.junk ?? last.junk, day, visits: last.visits + run.visits, productive: last.productive + run.productive, written: last.written + run.written, lessons: last.lessons + run.lessons, marks: run.marks ?? last.marks, wrong: run.wrong ?? last.wrong };
   return [...diary.filter(d => d.day !== day), now].slice(-DIARY_DAYS);
 }
 

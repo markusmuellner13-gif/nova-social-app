@@ -38,14 +38,24 @@ official website. Each run takes two or more of 64 groups and:
 
 ### What it learns
 
-Three online logistic-regression models over hashed words (`model.ts`):
+Three small models over hashed words, word pieces and known words (`model.ts`):
 
-- **link** — which links lead to events. Lesson: did the page behind it have any?
-  Yes and no carry equal total weight (`trainBalanced`), and the two best links are
-  always opened: taught plainly, it concluded that no link is worth opening.
-- **sense** — which titles are no event. Lesson: what the filters threw out, and
-  titles from ticket platforms as good examples.
-- **topic** — concert, match, market…? Lesson: ticket platforms label theirs.
+- **link** — which links lead to events. Lesson: where one link of a website led to the
+  calendar, it was better than the ones beside it (`prefer`). Websites are never
+  compared with each other: a town without events says nothing about the word "Events".
+- **sense** — which titles are no event at all.
+- **topic** — concert, match, market…?
+
+The last two go to school (`school.ts`). They have:
+
+- **a book**, `lessons.json`: about 1,500 real titles from town websites, sorted by hand,
+  with words in many languages in `words.ts`;
+- **notes**, in Redis: titles whose category the website itself named ("Kategorie:
+  Konzert"). These grow with every run, up to 4,000.
+
+Book and notes are studied again at the end of each run. It does **not** learn from its
+own guesses: over 150 simulated runs that added nothing, and without the book it fell
+from 80% right to 60%.
 
 Plus the hit rate per country. `GET /api/cron/brain` (with the cron secret)
 reports how much of everything it has seen, with a diary of the last 30 days.
@@ -54,9 +64,13 @@ It learns these things and nothing else: no data about people is used.
 
 ### What keeps it honest
 
-- **Exam** (`exam.ts`) — one real event title in five is never taught, only tested.
-  If the model would throw out more than 2% of them, it may reject nothing.
-- **Undo** — a run whose lessons make it worse at categories or links forgets them.
+- **Exam** (`exam.ts`) — about 820 titles from towns the book does not use, the same ones
+  every run. It decides how sure the scout must be to call something "no event": at most
+  five real events in a thousand may be lost.
+- **Undo** — compared with the best marks it ever had. A run that makes categories,
+  non-events or links worse is forgotten.
+- **Link test** — one website in five is never a lesson, only a question: would it have
+  opened the right link first?
 - **Fact check** (`check.ts`) — opens the pages of events in the next 8 days again.
   "Cancelled" right at the title removes the event; one new date in the page's
   published data moves it. A page that is missing or changed proves nothing: the
@@ -65,7 +79,16 @@ It learns these things and nothing else: no data about people is used.
 - **Second chance** — raise `METHOD` in `memory.ts` when it learns to look better,
   and every town it gave up on is due again.
 
-Log lines to watch: `[scout]`, `[scout/check]`, `[scout/undone]`.
+Log lines to watch: `[scout]`, `[scout/exam]`, `[scout/check]`, `[scout/undone]`.
+
+### Making it better
+
+The marks rise with real answers, so add sorted titles to `teach` in `lessons.json`, or
+words to `words.ts`. Never copy from `exam`, and do not write words or rules after
+reading it: the marks then look better than the scout is. To know where it stands, sort
+a few hundred new titles first, look at its answers second, then move them into `exam`.
+Measured that way on 2026-12-31: 72% of categories right (40% before).
+Change what a title is turned into (`titleFeatures`), and `METHOD` in `memory.ts` must go up.
 
 ## The atlas (`src/lib/atlas/`)
 

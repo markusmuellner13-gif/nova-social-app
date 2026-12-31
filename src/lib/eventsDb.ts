@@ -486,24 +486,6 @@ export async function deleteEvents(ids: string[]): Promise<number> {
   return error ? 0 : Math.min(100, ids.length);
 }
 
-/** Listings whose category their ticket platform stated — lessons for the scout. */
-export async function readTopicExamples(topics: string[], limit: number): Promise<{ title: string; category: string }[]> {
-  if (!readClient) return [];
-  const per = Math.ceil(limit / topics.length);
-  const lists = await Promise.all(topics.map(async category => {
-    const day = new Date(Date.now() + Math.floor(Math.random() * 60) * 86_400_000).toISOString();
-    const { data } = await readClient
-      .from('events').select('title, category')
-      .eq('category', category).in('source', ['tm', 'eb', 'sg', 'ef']).gte('start_at', day)
-      .order('start_at', { ascending: true }).limit(per)
-      .abortSignal(AbortSignal.timeout(4_000));
-    return (data ?? []) as { title: string | null; category: string }[];
-  }));
-  // Shuffled, so the model doesn't see a hundred concerts and then a hundred matches.
-  return lists.flat().filter((r): r is { title: string; category: string } => Boolean(r.title))
-    .map(r => [Math.random(), r] as const).sort((x, y) => x[0] - y[0]).map(([, r]) => r);
-}
-
 // ── Map pins ─────────────────────────────────────────────────────────────────
 // Only the handful of columns a pin needs, never `raw`: the full post is read
 // one at a time, when somebody taps a pin.
