@@ -199,13 +199,16 @@ async function keepStoredPhotos(rows: EventRow[]): Promise<EventRow[]> {
   if (!writeClient || bare.length === 0) return rows;
   try {
     const { data, error } = await writeClient
-      .from('events').select('id, image, raw').in('id', bare.map(r => r.id)).neq('image', '')
+      .from('events').select('id, image, raw').in('id', bare.map(r => r.id)).or('image.neq."",raw->>looked.not.is.null')
       .abortSignal(AbortSignal.timeout(4_000));
     if (error || !data?.length) return rows;
     const had = new Map((data as { id: string; image: string; raw: StoredPost }[]).map(r => [r.id, r]));
     return rows.map(r => {
       const old = r.image ? undefined : had.get(r.id);
-      return old ? { ...r, image: old.image, raw: { ...r.raw, image: old.image, ...(old.raw.images ? { images: old.raw.images } : {}), ...(old.raw.imageOf ? { imageOf: old.raw.imageOf } : {}) } } : r;
+      if (!old || old.raw.imageOf) return r;
+      // Its page was searched already; without this it would be again, every visit.
+      if (!old.image) return { ...r, raw: { ...r.raw, looked: old.raw.looked } };
+      return { ...r, image: old.image, raw: { ...r.raw, image: old.image, ...(old.raw.images ? { images: old.raw.images } : {}) } };
     });
   } catch { return rows; }
 }
@@ -431,10 +434,12 @@ export async function storedIds(ids: string[]): Promise<Set<string>> {
  */
 export async function dropStored(
   idPrefix: string, source: string, after: string,
-  isBad: (r: { title: string | null; event_date_raw: string | null }) => boolean, pages = 12,
+  isBad: (r: { title: string | null; event_date_raw: string | null }) => 'rule' | 'model' | false, pages = 12,
 ): Promise<{ dropped: number; next: string }> {
-  // Nothing goes suddenly bad a hundred at a time: that many means the judge is wrong.
-  const MOST = 80;
+  // Nothing goes suddenly bad a hundred at a time: that many means the model is wrong.
+  // The written rules are the ones every new event passes too, so they may take more:
+  // held to 80 as well, the same council meetings came up and were kept every time.
+  const MOST = 80, MOST_BY_RULE = 300;
   let dropped = 0, next = after || idPrefix;
   if (!writeClient) return { dropped, next: after };
   for (let i = 0; i < pages; i++) {
@@ -444,10 +449,11 @@ export async function dropStored(
       .order('id', { ascending: true }).limit(1000).abortSignal(AbortSignal.timeout(8_000));
     if (error) break;
     const rows = (data ?? []) as { id: string; title: string | null; event_date_raw: string | null }[];
-    const bad = rows.filter(isBad).map(r => r.id);
-    if (bad.length > MOST) {
-      console.error(`[eventsDb/drop] refused to delete ${bad.length} of ${rows.length} ${source} rows at once, e.g. "${rows.find(isBad)?.title}"`);
-      bad.length = 0;
+    const bad: string[] = [];
+    for (const [by, most] of [['rule', MOST_BY_RULE], ['model', MOST]] as const) {
+      const its = rows.filter(r => isBad(r) === by);
+      if (its.length <= most) bad.push(...its.map(r => r.id));
+      else console.error(`[eventsDb/drop] refused to delete ${its.length} of ${rows.length} ${source} rows at once (${by}), e.g. "${its[0].title}"`);
     }
     for (let j = 0; j < bad.length; j += 100) {
       const { error: failed } = await writeClient.from('events').delete().in('id', bad.slice(j, j + 100)).abortSignal(AbortSignal.timeout(8_000));
@@ -610,6 +616,64 @@ export async function savePhoto(post: ApiPost, image: string): Promise<boolean> 
       .abortSignal(AbortSignal.timeout(8_000));
     return !error;
   } catch { return false; }
+}
+
+// ── Photos from their own pages ──────────────────────────────────────────────
+
+const LOOK_AGAIN_DAYS = 30;
+const epochDay = () => Math.floor(Date.now() / 86_400_000);
+
+export interface PhotolessRow { id: string; title: string; url: string; lat: number | null; lng: number | null }
+
+/**
+ * Scout events and places without a photo of their own whose page nobody has
+ * searched yet. Only what the search needs: the rows are read again to be changed.
+ */
+export async function readPhotoless(): Promise<PhotolessRow[]> {
+  if (!writeClient) return [];
+  const out: PhotolessRow[] = [];
+  await Promise.all(([['nova_', 'novb'], ['osm_', 'osn']] as const).map(async ([from, to]) => {
+    for (let after: string = from; ;) {
+      const { data, error } = await writeClient
+        .from('events').select('id, title, lat, lng, url:raw->>eventUrl')
+        .gt('id', after).lt('id', to).gt('expires_at', new Date().toISOString())
+        .or('image.eq."",image.is.null,raw->>imageOf.not.is.null')
+        .or(`raw->>looked.is.null,raw->>looked.lt.${epochDay() - LOOK_AGAIN_DAYS}`)
+        .not('raw->>eventUrl', 'like', '%openstreetmap.org%')
+        .order('id', { ascending: true }).limit(1000).abortSignal(AbortSignal.timeout(12_000));
+      if (error) { console.error(`[eventsDb/photoless] ${error.message || 'query failed'}`); return; }
+      const rows = (data ?? []) as unknown as PhotolessRow[];
+      out.push(...rows.filter(r => r.title && r.url));
+      if (rows.length < 1000) return;
+      after = rows[rows.length - 1].id;
+    }
+  }));
+  return out;
+}
+
+/** Store what the search found: a photo, or (null) that the page has none. */
+export async function savePagePhotos(found: Map<string, string | null>): Promise<number> {
+  if (!writeClient) return 0;
+  const ids = [...found.keys()];
+  let saved = 0;
+  for (let i = 0; i < ids.length; i += 50) {
+    try {
+      const { data, error } = await writeClient.from('events')
+        .select('id, source, category, title, city, country, lat, lng, start_at, event_date_raw, is_event, popularity, expires_at, image, raw')
+        .in('id', ids.slice(i, i + 50)).abortSignal(AbortSignal.timeout(8_000));
+      if (error) continue;
+      const rows = ((data ?? []) as (EventRow & { raw: StoredPost })[])
+        .filter(r => !r.image || r.raw.imageOf)   // got its own photo in the meantime
+        .map(r => {
+          const image = found.get(r.id) ?? '';
+          const { imageOf: _town, images: _more, looked: _before, ...rest } = r.raw;
+          void _town; void _more; void _before;
+          return { ...r, image, raw: { ...rest, image, ...(image ? {} : { looked: epochDay() }) } };
+        });
+      if (rows.length && !(await upsertChunk(rows, UPSERT_TIMEOUT_MS))) saved += rows.length;
+    } catch { /* they come up again next time */ }
+  }
+  return saved;
 }
 
 // ── Housekeeping ─────────────────────────────────────────────────────────────

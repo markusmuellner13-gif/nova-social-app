@@ -8,7 +8,8 @@
 
 import { makeUser, type ApiPost } from '@/lib/sources/shared';
 
-export type StoredPost = Partial<ApiPost> & { id: string; o?: [name: string, domain?: string] };
+/** `imageOf` is history: the picture was of that town, not of the event. */
+export type StoredPost = Partial<ApiPost> & { id: string; o?: [name: string, domain?: string]; imageOf?: string };
 
 const EMPTY = { likes: 0, comments: 0, saved: false, liked: false, isAIGenerated: false } as const;
 
@@ -29,7 +30,8 @@ export function packPost(post: ApiPost): StoredPost {
 }
 
 export function unpackPost(stored: StoredPost | ApiPost): ApiPost {
-  const { o, ...rest } = stored as StoredPost;
+  const { o, imageOf, ...rest } = stored as StoredPost;
+  if (imageOf) { rest.image = ''; delete rest.images; }
   return {
     ...EMPTY,
     caption: '', image: '', hashtags: [], timestamp: 0, isEvent: false,

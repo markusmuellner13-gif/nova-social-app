@@ -16,6 +16,7 @@
 // it is plainly graphic design and does not pretend to be a photograph.
 
 import type { ApiPost } from './shared';
+import { isFromAbove } from '@/lib/postPhoto';
 
 // Hosts that only ever serve generic imagery. Matched on the registrable host
 // and any subdomain, so images./source./api.unsplash.com all count.
@@ -24,13 +25,14 @@ const STAND_IN_HOSTS =
 
 /**
  * True when `url` is not a photograph of the post's own subject: missing,
- * relative, a data URI, or served by a known stock/filler host.
+ * relative, a data URI, served by a known stock/filler host, or taken from so high
+ * up that it shows roofs instead of the place.
  */
 export function isStandInImage(url: string | null | undefined): boolean {
   const s = (url ?? '').trim();
   if (!s || !/^https?:\/\//i.test(s)) return true;
   try {
-    return STAND_IN_HOSTS.test(new URL(s).hostname);
+    return STAND_IN_HOSTS.test(new URL(s).hostname) || isFromAbove(s);
   } catch {
     return true;
   }
@@ -102,10 +104,8 @@ function norm(s: string | null | undefined): string {
  * venue, showing the artist's real photo on every card. Only genuinely
  * unrelated posts get separated.
  */
-function relationKeys(p: Pick<ApiPost, 'caption' | 'organizer' | 'eventVenue' | 'location' | 'eventUrl' | 'imageOf'>): string[] {
+function relationKeys(p: Pick<ApiPost, 'caption' | 'organizer' | 'eventVenue' | 'location' | 'eventUrl'>): string[] {
   const keys: string[] = [];
-  // Both show their town, and both say so.
-  if (p.imageOf) keys.push(`town:${norm(p.imageOf)}`);
   const org = norm(p.organizer);
   if (org.length >= 3) keys.push(`org:${org}`);
 

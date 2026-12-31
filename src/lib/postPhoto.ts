@@ -1,20 +1,36 @@
 // Which picture a post shows, and what has to be said about it.
 //
-//   1. its own photo;
-//   2. the real place from above, cut out of official aerial photography
-//      (lib/aerial) — for anything with an exact pin inside a covered country;
-//   3. nothing: the designed cover, which is plainly not a photograph.
+//   1. its own photo: the event's poster, the place as you would see it there;
+//   2. nothing: the designed cover, which is plainly not a photograph.
+//
+// There used to be two stand-ins in between, a cut-out of official aerial
+// photography and a photo of the town. Both showed roofs and streets instead of
+// the thing itself, on card after card. Neither may come back.
 
-import { aerialPath, type AerialSubject } from '@/lib/aerial/providers';
+/** File names that say the picture was taken from a plane or a satellite. */
+const FROM_ABOVE = new RegExp(
+  String.raw`satellit|satelite|landsat|sentinel-?2|copernicus|orthopho|orthofoto|ortofoto|google ?earth|from space|seen from the iss|\biss\d{3}|\bsts\d{2,3}-|`
+  + String.raw`\baerial|luftbild|luftaufnahme|flugaufnahme|flugbild|luftfoto|luchtfoto|flygfoto|flyfoto|ilmakuva|vues? a[eé]rienne|photo a[eé]rienne|vista a[eé]rea|foto a[eé]rea|veduta aerea|leteck[yýeéa]|z lotu ptaka|birds?[- ]eye`, 'i');
 
-/** The aerial picture that stands in when a post has no photo or it is gone. */
-export function aerialOf(post: AerialSubject): string {
-  return aerialPath(post) ?? '';
+export function isFromAbove(url: string): boolean {
+  let name = url;
+  try { name = decodeURIComponent(new URL(url).pathname); } catch { /* judged as it stands */ }
+  return FROM_ABOVE.test(name.normalize('NFC').replace(/[_+]/g, ' '));
 }
 
-/** The one address a small thumbnail should show; '' = the designed cover. */
-export function photoOf(post: AerialSubject & { image?: string }): string {
-  return post.image || aerialOf(post);
+interface Pictured { image?: string; imageOf?: string }
+
+/**
+ * The photo of the post itself; '' = the designed cover. Posts saved on a phone or
+ * in a cache before the stand-ins went still carry one (`imageOf`: the town).
+ */
+export function photoOf(post: Pictured): string {
+  return !post.image || post.imageOf || isFromAbove(post.image) ? '' : post.image;
+}
+
+/** Posts with a photo first, both halves in the order they came. */
+export function photosFirst<T extends Pictured>(posts: T[]): T[] {
+  return [...posts.filter(p => photoOf(p)), ...posts.filter(p => !photoOf(p))];
 }
 
 /**

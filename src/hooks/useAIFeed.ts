@@ -9,9 +9,10 @@ import { splitLocal, byDistance, cityFetchRadiusKm, isMetro, ownVillageFirst, ty
 import { rankPosts } from '@/lib/brain/client';
 import { isSnowSeason } from '@/lib/season';
 import { isManualLocation } from '@/lib/locationMode';
+import { photoOf, photosFirst } from '@/lib/postPhoto';
 
 // Cache settings — localStorage so reopening the app shows content instantly
-const CACHE_PREFIX     = 'nova_feed_v7_';
+const CACHE_PREFIX     = 'nova_feed_v8_';
 // How old a saved feed may be and still be shown while the new one loads.
 const SAVED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -318,6 +319,8 @@ export function useAIFeed(location: LocationState | null, canReorder: () => bool
   const rateLimitedUntilRef = useRef(0);
   // Neighbouring towns' posts met during the own-town phase, shown after it.
   const heldRef       = useRef<Post[]>([]);
+  // Posts nobody has a photo of: shown once this phase's posts with one are through.
+  const lateRef       = useRef<Post[]>([]);
   // What's on screen right now, readable synchronously inside fetchBlend.
   const postsRef      = useRef<Post[]>([]);
   useEffect(() => { postsRef.current = posts; }, [posts]);
@@ -389,7 +392,9 @@ export function useAIFeed(location: LocationState | null, canReorder: () => bool
       if (!res.ok) return;
       const data = await res.json() as FeedResponse;
       let fresh = filterExpired(data.posts ?? []);
-      if (isBlend) fresh = splitLocal(fresh, user)[0];
+      // Straight to the top of the feed, so in Discover only what has a photo.
+      if (isBlend) fresh = splitLocal(fresh, user)[0].filter(p => photoOf(p));
+      else fresh = photosFirst(fresh);
       if (!fresh.length) return;
       setPosts(prev => {
         // The refresh is the SERVER's current, correctly-ranked first page, so it
@@ -580,6 +585,7 @@ export function useAIFeed(location: LocationState | null, canReorder: () => bool
     catDoneRef.current = new Set();
     rotRef.current = 0;
     heldRef.current = [];
+    lateRef.current = [];
   }
 
   /** The next category with something left in this phase, rotating. */
@@ -614,6 +620,19 @@ export function useAIFeed(location: LocationState | null, canReorder: () => bool
     return added;
   }
 
+  /** Append the ones with a photo now, keep the others for the end of the phase. */
+  function appendPictured(fresh: Post[], city: string): number {
+    lateRef.current.push(...fresh.filter(p => !photoOf(p)));
+    return appendBlend(fresh.filter(p => photoOf(p)), city);
+  }
+
+  /** Show the ones that were kept back. */
+  function releaseLate(city: string): number {
+    const late = lateRef.current;
+    lateRef.current = [];
+    return appendBlend(late, city);
+  }
+
   /** The first new posts of a load that opened on the saved feed. */
   function replaceSaved(head: Post[], city: string): number {
     const fresh = mergeUnique([], head);
@@ -637,6 +656,9 @@ export function useAIFeed(location: LocationState | null, canReorder: () => bool
   /** Move to the next phase/ring. Returns how many posts that released, or -1
    *  when there is nowhere left to go. */
   function advanceBlend(loc: LocationState | null, city: string): number {
+    // The end of a phase: first what it kept back, and the next one after that.
+    const late = releaseLate(city);
+    if (late > 0) return late;
     if (phaseRef.current === 'city') {
       phaseRef.current = 'nearby';
       ringRef.current = 0;
@@ -655,7 +677,7 @@ export function useAIFeed(location: LocationState | null, canReorder: () => bool
     const user = userPlace(loc);
     const held = heldRef.current;
     heldRef.current = [];
-    return appendBlend(user ? byDistance(held, user) : held, city);
+    return appendPictured(user ? byDistance(held, user) : held, city);
   }
 
   async function fetchBlend(loc: LocationState | null, city: string, gen: number) {
@@ -715,12 +737,14 @@ export function useAIFeed(location: LocationState | null, canReorder: () => bool
           // in that order. Re-ranking the whole list on every new page (what
           // the feed used to do) moved cards the user was already looking at.
           const ranked = ownVillageFirst(rankPosts(local, loc?.localKm ?? 20), user);
-          if (replacing) head.push(...ranked);   // swapped in together, once
-          else added += appendBlend(ranked, city);
+          if (replacing) {   // swapped in together, once
+            head.push(...ranked.filter(p => photoOf(p)));
+            lateRef.current.push(...ranked.filter(p => !photoOf(p)));
+          } else added += appendPictured(ranked, city);
         } else {
           // Own-town posts were already shown in the city phase; a ring page
           // only contributes the towns around it.
-          added += appendBlend(user ? byDistance(away, user) : away, city);
+          added += appendPictured(user ? byDistance(away, user) : away, city);
         }
       }));
       if (gen !== genRef.current) return;
@@ -733,6 +757,8 @@ export function useAIFeed(location: LocationState | null, canReorder: () => bool
         if (nc) prefetchNextPage(loc, nc, catPageRef.current.get(nc) ?? 0, radius, days, true);
       }
     }
+    // Nothing with a photo yet: better the others now than an empty screen.
+    if (postsRef.current.length === 0) releaseLate(city);
     setHasMore(true);
   }
 
@@ -807,7 +833,7 @@ export function useAIFeed(location: LocationState | null, canReorder: () => bool
       const streamFirstPage = pageRef.current === 0
         ? (partial: Post[]) => {
             if (gen !== genRef.current || showingSavedRef.current) return;
-            const fresh = filterExpired(partial);
+            const fresh = photosFirst(filterExpired(partial));
             if (fresh.length === 0) return;
             // Paint immediately. Deliberately no writeCache here: these cards
             // have no photos yet, and persisting them would make the NEXT cold
@@ -824,7 +850,7 @@ export function useAIFeed(location: LocationState | null, canReorder: () => bool
       // widening the radius past the user's own town.
       if (!data && Date.now() < rateLimitedUntilRef.current) return;
       if (gen !== genRef.current) return;
-      const newPosts = filterExpired(data?.posts ?? []);
+      const newPosts = photosFirst(filterExpired(data?.posts ?? []));
       const apiHasMore = data?.hasMore !== false;
       // Remember WHY a page was empty (e.g. the places service was unreachable)
       // so the empty state can be honest and offer a retry.
@@ -868,7 +894,7 @@ export function useAIFeed(location: LocationState | null, canReorder: () => bool
         RADIUS_TIERS[radiusTierRef.current], DAYS_TIERS[daysTierRef.current]
       );
       if (gen !== genRef.current) return;
-      const expandedPosts = filterExpired(expanded?.posts ?? []);
+      const expandedPosts = photosFirst(filterExpired(expanded?.posts ?? []));
       if (expandedPosts.length > 0) {
         merge(expandedPosts, 1);
         pageRef.current = 1;

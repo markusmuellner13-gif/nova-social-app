@@ -7,13 +7,13 @@
 // See docs/NOVA_SCOUT.md.
 
 import type { ApiPost } from '@/lib/sources/shared';
-import { fetchOgImage, haversineKm, todayStr } from '@/lib/sources/shared';
+import { haversineKm, todayStr } from '@/lib/sources/shared';
 import { toApiPost, type CrawledEvent } from '@/lib/sources/webCrawler';
 import { validateBatch } from '@/lib/eventValidation';
 import { curate } from '@/lib/brain/curator';
 import type { Town } from '@/lib/brain/towns';
 import { deleteEvents, dropStored, postToRow, readUpcoming, readTopicExamples, storedIds, upsertEvents, type EventRow } from '@/lib/eventsDb';
-import { commonsPhoto, townPhotos } from '@/lib/atlas/wikidata';
+import { photosOnSite } from '@/lib/pagePhoto';
 import { features, linkFeatures, OnlineModel, seedLinkModel } from './model';
 import { hours, loadShard, loadState, METHOD, remember, saveShard, saveState, shardOf, SHARDS, takeShards, writeDiary, type Shard } from './memory';
 import { checkEvents } from './check';
@@ -29,7 +29,9 @@ const ENOUGH_WORK = 1_200;
 const MOST_SHARDS = 8;
 const NEAR_USERS_KM = 25;
 const MAX_EVENTS_PER_SITE = 40;
-const POSTER_LOOKUPS = 6;
+// The hourly photo job (lib/pageHunt.ts) looks up the rest.
+const POSTER_LOOKUPS = 10;
+const POSTER_MS = 20_000;
 // A visit is at most five pages and a robots file; nothing starts later than this.
 const LAST_START_BEFORE_END_MS = 75_000;
 // Of that, the last stretch is for storing and for checking what is already stored.
@@ -87,8 +89,11 @@ export function dropRoutine(events: CrawledEvent[]): CrawledEvent[] {
 }
 
 async function addPosters(events: CrawledEvent[], source: string): Promise<void> {
-  const need = events.filter(e => !e.image && e.url && e.url !== source).slice(0, POSTER_LOOKUPS);
-  await Promise.all(need.map(async e => { e.image = (await fetchOgImage(e.url, 3_500)) ?? undefined; }));
+  const need = events.flatMap((e, i) => (!e.image && e.url && e.url !== source ? [{ id: String(i), title: e.name, url: e.url }] : []));
+  if (need.length === 0) return;
+  const home = new URL(need[0].url).origin;
+  const found = await photosOnSite(need.filter(n => new URL(n.url).origin === home), { limit: POSTER_LOOKUPS, deadline: Date.now() + POSTER_MS });
+  for (const [i, image] of found) if (image) events[+i].image = image;
 }
 
 function toPosts(events: CrawledEvent[], town: ScoutTown, source: string, topic: TopicModel, ahead: number): ApiPost[] {
@@ -191,7 +196,6 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
   let used = 0;
   let next = 0;
   const store = async (batch: typeof found) => {
-    await addTownPhotos(batch, shards).catch(() => {});
     const toRows = (some: typeof found): EventRow[] => some.flatMap(({ town, posts }) => {
       const { valid } = validateBatch(posts, { cityLat: town.lat, cityLng: town.lng, maxKm: 60 });
       return curate(valid).kept.map(p => postToRow(p, 'scout', town.country));
@@ -237,7 +241,7 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
       c[1]++;
       report.productive++;
       report.events += events.length;
-      await addPosters(events, r.source ?? town.website);
+      await addPosters(events, r.source ?? town.website).catch(() => {});
       const posts = toPosts(dropSharedPictures(events), town, r.source ?? town.website, state.topic, ahead);
       if (posts.length === 0) continue;
       if (report.examples.length < 12) report.examples.push(`${town.city}: ${posts[0].title} (${posts[0].eventDateRaw}, ${posts[0].category})`);
@@ -254,7 +258,7 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
   // Read again, with what it knows now, some of what it stored earlier.
   const stillTrusted = trusted && mayReject(wronglyRejected(state.sense, realEvents()));
   const again = await dropStored('nova_', 'scout', state.recheck, r =>
-    isNotAnEvent(r.title ?? '', r.event_date_raw ?? '') || (stillTrusted && soundsLikeNoEvent(state.sense, r.title ?? ''))).catch(() => null);
+    isNotAnEvent(r.title ?? '', r.event_date_raw ?? '') ? 'rule' : stillTrusted && soundsLikeNoEvent(state.sense, r.title ?? '') ? 'model' : false).catch(() => null);
   if (again) { state.recheck = again.next; report.takenBack = again.dropped; }
 
   // ── Is it still true? ─────────────────────────────────────────────────────
@@ -287,24 +291,4 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
 export function confidence(link: OnlineModel): number {
   const words = ['Events', 'Veranstaltungen', 'Eventos', 'Akce', 'Eventi', 'Agenda'];
   return Math.round(100 * words.reduce((sum, w) => sum + link.score(linkFeatures(`/${w}`, w)), 0) / words.length) / 100;
-}
-
-/**
- * An event without a picture of its own gets a photo of the town it is in —
- * said to be exactly that on the card (`imageOf`), never passed off as the event.
- */
-async function addTownPhotos(batch: { town: ScoutTown; posts: ApiPost[] }[], shards: Map<number, Shard>): Promise<void> {
-  const memory = (t: ScoutTown) => shards.get(shardOf(t.website))?.[t.website];
-  const bare = batch.filter(b => b.posts.some(p => !p.image));
-  const unknown = bare.filter(b => memory(b.town)?.p === undefined).map(b => b.town.website);
-  if (unknown.length) {
-    const photos = await townPhotos(unknown);
-    if (photos) for (const w of unknown) { const m = shards.get(shardOf(w))?.[w]; if (m) m.p = photos.get(w) ?? []; }
-  }
-  for (const { town, posts } of bare) {
-    const files = memory(town)?.p;
-    if (!files?.length) continue;
-    // Which one is fixed by the event's id, so it doesn't change on the next visit.
-    for (const p of posts) if (!p.image) { p.image = commonsPhoto(files[[...p.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % files.length]); p.imageOf = town.city; }
-  }
 }

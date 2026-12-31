@@ -29,8 +29,6 @@ export interface SiteMemory {
   y: number;
   /** Visits in a row that found nothing. */
   f: number;
-  /** Commons file names of photos of the town; [] = looked, has none. */
-  p?: string[];
   /** The METHOD of the last visit. */
   m?: number;
 }
@@ -104,7 +102,11 @@ export function writeDiary(diary: Day[], day: string, run: Omit<Day, 'day'>): Da
 
 export type Shard = Record<string, SiteMemory>;
 const shardKey = (n: number) => `nova:scout:sites:v1:${n}`;
-export const loadShard = async (n: number): Promise<Shard> => (await cacheGet<Shard>(shardKey(n))) ?? {};
+export const loadShard = async (n: number): Promise<Shard> => {
+  const shard = (await cacheGet<Shard & Record<string, { p?: unknown }>>(shardKey(n))) ?? {};
+  for (const site of Object.values(shard)) delete site.p;   // photos of the town, no longer used
+  return shard;
+};
 export const saveShard = (n: number, s: Shard): Promise<void> => cacheSet(shardKey(n), s, TTL_S);
 
 /**

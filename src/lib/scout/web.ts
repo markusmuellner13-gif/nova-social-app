@@ -12,7 +12,7 @@ const MAX_HOPS = 4;
 
 export interface Page { url: string; type: string; body: string }
 
-async function readCapped(res: Response): Promise<Buffer | null> {
+async function readCapped(res: Response, most = MAX_BYTES): Promise<Buffer | null> {
   const reader = res.body?.getReader();
   if (!reader) return null;
   const parts: Uint8Array[] = [];
@@ -21,7 +21,7 @@ async function readCapped(res: Response): Promise<Buffer | null> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.length;
-    if (size > MAX_BYTES) { await reader.cancel().catch(() => {}); return null; }
+    if (size > most) { await reader.cancel().catch(() => {}); return null; }
     parts.push(value);
   }
   return Buffer.concat(parts);
@@ -34,25 +34,45 @@ function decode(buf: Buffer, contentType: string): string {
   try { return new TextDecoder(label).decode(buf); } catch { return buf.toString('utf8'); }
 }
 
-/** One page, or null for anything that is not a readable public page. */
-export async function getPage(address: string, timeoutMs = 9_000, accept = 'text/html,application/xhtml+xml,text/calendar;q=0.9,*/*;q=0.5'): Promise<Page | null> {
+/** Follow an address to its answer, checking every hop. Throws when unreachable. */
+async function openPublic(address: string, timeoutMs: number, accept: string): Promise<{ url: string; res: Response } | null> {
   const signal = AbortSignal.timeout(timeoutMs);
   let url = address;
-  try {
-    for (let hop = 0; hop <= MAX_HOPS; hop++) {
-      const u = new URL(url);
-      if ((u.protocol !== 'https:' && u.protocol !== 'http:') || (u.port && u.port !== '80' && u.port !== '443')) return null;
-      if (!(await resolvesToPublicAddress(u.hostname))) return null;
-      const res = await fetch(url, { redirect: 'manual', signal, headers: { 'User-Agent': SCOUT_UA, Accept: accept, 'Accept-Language': 'en;q=0.5,*;q=0.8' } });
-      const next = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
-      if (next) { await res.body?.cancel().catch(() => {}); url = new URL(next, url).toString(); continue; }
-      const type = res.headers.get('content-type') ?? '';
-      if (!res.ok || !/text\/|xml|json|calendar/i.test(type)) { await res.body?.cancel().catch(() => {}); return null; }
-      const buf = await readCapped(res);
-      return buf ? { url, type, body: decode(buf, type) } : null;
-    }
-  } catch { /* unreachable, slow or broken: the same thing to us */ }
+  for (let hop = 0; hop <= MAX_HOPS; hop++) {
+    const u = new URL(url);
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || (u.port && u.port !== '80' && u.port !== '443')) return null;
+    if (!(await resolvesToPublicAddress(u.hostname))) return null;
+    const res = await fetch(url, { redirect: 'manual', signal, headers: { 'User-Agent': SCOUT_UA, Accept: accept, 'Accept-Language': 'en;q=0.5,*;q=0.8' } });
+    const next = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (!next) return { url, res };
+    await res.body?.cancel().catch(() => {});
+    url = new URL(next, url).toString();
+  }
   return null;
+}
+
+/** One page, or null for anything that is not a readable public page. */
+export async function getPage(address: string, timeoutMs = 9_000, accept = 'text/html,application/xhtml+xml,text/calendar;q=0.9,*/*;q=0.5'): Promise<Page | null> {
+  try {
+    const got = await openPublic(address, timeoutMs, accept);
+    if (!got) return null;
+    const type = got.res.headers.get('content-type') ?? '';
+    if (!got.res.ok || !/text\/|xml|json|calendar/i.test(type)) { await got.res.body?.cancel().catch(() => {}); return null; }
+    const buf = await readCapped(got.res);
+    return buf ? { url: got.url, type, body: decode(buf, type) } : null;
+  } catch { return null; /* unreachable, slow or broken: the same thing to us */ }
+}
+
+const PICTURE_MAX_BYTES = 8_000_000;
+
+/** The picture at this address, or null when there is none. */
+export async function getImage(address: string, timeoutMs: number): Promise<Buffer | null> {
+  try {
+    const got = await openPublic(address, timeoutMs, 'image/avif,image/webp,image/*;q=0.9');
+    if (!got) return null;
+    if (!got.res.ok || !/^image\//i.test(got.res.headers.get('content-type') ?? '')) { await got.res.body?.cancel().catch(() => {}); return null; }
+    return await readCapped(got.res, PICTURE_MAX_BYTES);
+  } catch { return null; }
 }
 
 // ── robots.txt ───────────────────────────────────────────────────────────────

@@ -7,8 +7,6 @@ import PostImage from './PostImage';
 interface Props {
   images: string[];
   eager?: boolean;
-  /** For a photo that turns out to be gone. */
-  fallback?: string;
   alt: string;
   /** Fires once the FIRST photo has painted (the card fades it in). */
   onFirstLoaded: () => void;
@@ -28,7 +26,7 @@ interface Props {
 // Only real photos of the post's own subject ever arrive here (see
 // sources/realImage.ts) — this component never adds a picture, it only shows
 // the ones the post already has.
-export default function PostGallery({ images, eager = false, fallback, alt, onFirstLoaded, onAspect, onDoubleClick, visible }: Props) {
+export default function PostGallery({ images, eager = false, alt, onFirstLoaded, onAspect, onDoubleClick, visible }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [slide, setSlide] = useState(0);
   const [hovered, setHovered] = useState(false);
@@ -94,7 +92,6 @@ export default function PostGallery({ images, eager = false, fallback, alt, onFi
       >
         {images.map((src, i) => (
           <PostImage
-            fallback={fallback}
             key={`${i}:${src}`}
             src={src}
             alt={i === 0 ? alt : `${alt} — photo ${i + 1}`}

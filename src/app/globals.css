@@ -17,6 +17,8 @@
 /* ── Bottom bar geometry ──────────────────────────────────────────────────────
    Where the tab bar sits on every screen. The labels sit directly on
    --nova-nav-pad, so that value IS their distance from the edge of the glass.
+   The buttons are 44px tall: whatever --nova-bar-h has beyond that is the air
+   between them and the line on top of the bar.
 
    The inset, from the most to the least reliable source: Capacitor writes
    --safe-area-inset-bottom on Android, env() covers Safari / home-screen apps /
@@ -28,7 +30,7 @@
 :root {
   --nova-inset-b: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
   --nova-nav-pad: max(calc(var(--nova-inset-b) - 20px), 2px);
-  --nova-bar-h: 49px;
+  --nova-bar-h: 56px;
 }
 /* Android's bar is real buttons (48px) or a gesture handle (~16-24px): stay
    clear of the icons themselves, take back only the empty margin above them. */
@@ -37,11 +39,11 @@ html[data-os='android'] {
 }
 /* A phone held sideways has ~390px of height — every pixel goes to content. */
 @media (orientation: landscape) and (max-height: 500px) {
-  :root { --nova-bar-h: 45px; }
+  :root { --nova-bar-h: 50px; }
 }
 /* Tablets: a thumb-sized bar looks lost on a big screen. */
 @media (min-width: 700px) and (min-height: 600px) {
-  :root { --nova-bar-h: 54px; }
+  :root { --nova-bar-h: 61px; }
 }
 
 /* iOS 26+ opens a home-screen app one status bar too short (WebKit bug 301108)

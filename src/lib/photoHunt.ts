@@ -1,13 +1,11 @@
-// Photos for places that came without one.
+// Photos for places that came without one, from Wikimedia Commons.
 //
 // OpenStreetMap knows where a café is, not what it looks like. This goes back
-// over those places in the background and looks in two spots a photo OF THEM can
-// be: Wikimedia Commons pictures taken right there that carry the place's name,
-// and the place's own website. A picture that merely was taken nearby is not
-// used; the aerial view of the exact spot (lib/aerial) is the better answer then.
+// over those places in the background and looks for pictures taken right there that
+// carry the place's name. A picture that merely was taken nearby is not used. Their
+// own websites are searched before this, by lib/pageHunt.ts.
 
 import { isPhotoFile, commonsPhoto } from '@/lib/atlas/wikidata';
-import { fetchSitePhoto, isDirectoryUrl } from '@/lib/sources/venuePhoto';
 import { readBarePlaces, savePhoto } from '@/lib/eventsDb';
 import { cacheGet, cacheSet } from '@/lib/serverCache';
 import { fold } from '@/lib/scout/dates';
@@ -65,12 +63,12 @@ async function askCommons(lat: number, lng: number): Promise<string[]> {
   return (data.query?.geosearch ?? []).map(g => g.title.replace(/^File:/, ''));
 }
 
-export interface PhotoReport { looked: number; found: number; fromCommons: number; fromSites: number; at: string; resting?: boolean; errors: number; lastError?: string }
+export interface PhotoReport { looked: number; found: number; at: string; resting?: boolean; errors: number; lastError?: string }
 
 export async function huntPhotos(budgetMs: number): Promise<PhotoReport> {
   const end = Date.now() + budgetMs;
   const cursor = (await cacheGet<{ at: string; doneAt?: number }>(CURSOR_KEY)) ?? { at: '' };
-  const report: PhotoReport = { looked: 0, found: 0, fromCommons: 0, fromSites: 0, at: cursor.at, errors: 0 };
+  const report: PhotoReport = { looked: 0, found: 0, at: cursor.at, errors: 0 };
   if (cursor.doneAt) {
     if (Date.now() - cursor.doneAt < REST_MS) return { ...report, resting: true };
     report.at = '';
@@ -93,12 +91,8 @@ export async function huntPhotos(budgetMs: number): Promise<PhotoReport> {
         try {
           const file = (await commonsNearby(at.lat, at.lng))
             .find(f => isPhotoFile(f) && namesThePlace(f, post.title ?? '', at.name.split(',').pop()));
-          if (file) { image = commonsPhoto(file); report.fromCommons++; }
+          if (file) image = commonsPhoto(file);
         } catch (err) { report.errors++; report.lastError = err instanceof Error ? err.message : 'failed'; }
-        if (!image && post.eventUrl && /^https?:/.test(post.eventUrl) && !isDirectoryUrl(post.eventUrl)) {
-          image = (await fetchSitePhoto(post.eventUrl, 4_000).catch(() => null)) ?? '';
-          if (image) report.fromSites++;
-        }
         if (image && await savePhoto(post, image)) report.found++;
       }
     }));
