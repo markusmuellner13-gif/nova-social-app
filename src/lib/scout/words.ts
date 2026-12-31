@@ -133,26 +133,26 @@ export const TOPIC_WORDS: Record<Topic, string> = {
 export const NO_EVENT_WORDS = `muell muellabfuhr abfall abfuhr restmuell biomuell altpapier sperrmuell gelbe tonne tonnen entsorgung kompost recycling recycle garbage trash waste
   pickup rifiuti raccolta differenziata svuotamento dechets collecte encombrants poubelles residuos basura recogida lixo recolha odpad odpady odpadu smieci svoz odvoz zvoz komunalny
   afval ophaling restafval huisvuil sopbil jatteet hulladek hulladekszallitas lomtalanitas szemet smece odvozov atkritumu gunoi christbaumabholung
-  geschlossen schliessung schliesstag schliesszeiten closed closure closes closing chiuso chiusura chiusi ferme fermeture fermes cerrado cierre encerrado encerramento gesloten sluiting
+  geschlossen schliessung schliesstag schliesszeiten closed closure closes chiuso chiusura chiusi ferme fermeture fermes cerrado cierre encerrado encerramento gesloten sluiting
   uzavreny uzavrene uzavreno zavreno zatvorene zatvoreny zaprto zamkniete zamkniety nieczynne nieczynny zarva zatvoreno stangt lukket suljettu inchis slegts dovolena dovolenka
   oeffnungszeiten offnungszeiten openinghours hours orari orario horaires horaire horario horarios openingsuren openingstijden otvaracie oteviraci hodiny godziny nyitvatartas aukioloajat apningstider
-  opnunartimar holiday observance feiertag bankholiday
-  gemeinderat gemeinderatssitzung stadtrat ratssitzung ausschuss ausschusssitzung sitzung sitzungen council committee commission board meeting hearing agenda minutes ordinance
+  opnunartimar observance feiertag bankholiday
+  gemeinderat gemeinderatssitzung stadtrat ratssitzung ausschuss ausschusssitzung sitzung sitzungen council committee commission meeting hearing agenda minutes ordinance
   zoning budget finance finances planning consiglio comunale giunta conseil municipal seance ordinaire pleno ayuntamiento camara gemeenteraad raadsvergadering raadscommissie zastupitelstvo
-  zastupitelstva zastupitelstvo rada rady zasadnutie zasedani uznesenie uznesenia usneseni sesja testuleti kepviselo kunnanhallitus valtuusto hallitus kommunfullmaktige kommunestyre sedinta hotarare hcl
+  zastupitelstva zastupitelstvo rada rady zasadnutie zasedani uznesenie uznesenia usneseni testuleti kepviselo kunnanhallitus valtuusto hallitus kommunfullmaktige kommunestyre sedinta hotarare hcl
   bando bandi gara avviso avvisi concorso graduatoria ausschreibung stellenausschreibung stellenangebot vacature vacatures vacancy vacancies jobs offre emploi licitacion convocatoria
   licitacao edital oferta pracy nabor przetarg vyberove konani vyberove rizeni palyazat posao natjecaj razpis javni anunt konkurs hankinta
   formular formulare formulario formularios formulaire form forms antrag antraege anmeldung registration registrierung inschrijving inscripciones download downloads pdf dokumente
   documenti documents dokumenty reglamento regolamento reglement verordnung bekanntmachung kundmachung kundmachungen amtsblatt amtstafel obwieszczenie ogloszenie ogloszenia oznameni oznamenie
   vyhlaska uredni uradna deska hirdetmeny kozlemeny obvestilo obavijest ertesites tiedote kungorelse kunngjoring meddelande
-  steuer steuern gebuehren tax taxes tariffe tassa imu tari impot impots impuestos belasting belastingen dan dane poplatok poplatky podatek podatki ado gebuehr zahlung bezahlen betaling
+  steuer steuern gebuehren tax taxes tariffe tassa imu tari impot impots impuestos belasting belastingen poplatok poplatky podatek podatki ado gebuehr zahlung bezahlen betaling
   betalingen facture rechnung invoice cuota faktura fakturacia efaktura subsidie subsidies foerderung foerderungen zuschuss contributi subvention subventions subvenciones dotacja dotacje dotace
-  projektek projekt programok
-  stromabschaltung abschaltung wasserabschaltung sperre strassensperre strassensperrung umleitung baustelle bauarbeiten verkehr road roadworks parking parkplatz parkverbot travaux circulation
-  stationnement viabilita lavori asfalto obras corte vypadek preruseni prerusenie odstavka elektriny elektrickej elektricke wylaczenie pradu utrudnienia vodovod wegenwerken werken
-  warnung warning alert allerta ostrzezenie vystraha meteorologiczne meteorologica cod upozorneni upozornenie wichtig wazne urgent
+  
+  stromabschaltung abschaltung wasserabschaltung sperre strassensperre strassensperrung umleitung baustelle bauarbeiten roadworks parking parkplatz parkverbot travaux circulation
+  stationnement viabilita lavori asfalto vypadek preruseni prerusenie odstavka elektriny elektrickej elektricke wylaczenie pradu utrudnienia vodovod wegenwerken werken
+  warnung warning alert allerta ostrzezenie vystraha meteorologiczne meteorologica cod upozorneni upozornenie wichtig wazne 
   suche suchen search buscar buscador rechercher cerca zoeken szukaj hledat vyhladavanie kereses kontakt contact contatti contacto impressum datenschutz privacy cookie cookies login menu
-  links linkek more mehr weiterlesen weitere weiteres info informacja informacje informace informacie informationen download webseite website newsletter newsy aktuelles aktuality aktualnosci
+  linkek weiterlesen weitere weiteres informacja informacje informace informacie informationen download webseite website newsletter newsy aktuality aktualnosci
   novinky news notizie notizia noticias noticia nieuws nyheter uutiset hirek novice vijesti stiri nachrichten artikel archiv archive startseite homepage
   sprechstunde sprechstunden sprechtag beratung beratungsstelle rechtsauskunft rechtsberatung energieberatung bauberatung notdienst aerztenotdienst apotheke apotheken wahl wahlen
   election elections elezioni volby wybory valasztas izbori elecciones hundesteuer personalausweis reisepass meldeamt standesamt fundbuero schadstoffsammlung schadstoffmobil`;
@@ -177,6 +177,12 @@ export function wordClues(word: string): string[] {
     if (t) { out.push(`B${t}`); break; }
   }
   return out;
+}
+
+/** Names town hall business, and nothing that people go to. */
+export function soundsOfficial(title: string): boolean {
+  const clues = fold(title).split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 1).flatMap(wordClues);
+  return clues.some(c => c.endsWith('none')) && !clues.some(c => c.startsWith('=') && c !== '=none');
 }
 
 // As a label these cover everything a town puts on, or are part of a place's name.

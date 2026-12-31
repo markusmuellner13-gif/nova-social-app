@@ -18,7 +18,7 @@ import { linkFeatures, OnlineModel, seedLinkModel } from './model';
 import { hours, loadShard, loadState, METHOD, remember, saveShard, saveState, shardOf, SHARDS, takeShards, writeDiary, type Shard } from './memory';
 import { checkEvents } from './check';
 import { cutoff, gotWorse, isExamQuestion, sitExam } from './exam';
-import { EXAM, mayTeach, study, takeNotes } from './school';
+import { EDITION, EXAM, mayTeach, study, takeNotes } from './school';
 import { isCancelled, isNotAnEvent, Sense, TopicModel } from './topic';
 import { topicOfLabel, type Topic } from './words';
 import { scoutTowns, type ScoutTown } from './towns';
@@ -160,7 +160,7 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
   let line = cutoff(state.sense, realOnes);
   const test = (topic: TopicModel, sense: Sense, at: number) => sitExam(topic, sense, EXAM, at, t => isNotAnEvent(t));
   let marks = test(state.topic, state.sense, line);
-  if (state.best?.questions !== EXAM.length) state.best = { topics: marks.topics, junk: marks.junk, questions: EXAM.length };
+  if (state.best?.edition !== EDITION) state.best = { topics: marks.topics, junk: marks.junk, edition: EDITION };
   // Kept until the visits are over: a lesson must not change the answers half-way.
   const heard: { title: string; kind?: string; published: boolean }[] = [], ruledOut: string[] = [], linkTests: LinkChoice[] = [];
 
@@ -235,7 +235,7 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
       else if (r.choice) report.lessons += teachLink(state.link, r.choice);
       ruledOut.push(...r.rejected.filter(t => !isCancelled(t)));
       const likely = dropRoutine(r.events).filter(e => !isNotAnEvent(e.name, e.startDate));
-      const events = likely.filter(e => state.sense.score(e.name) >= line).slice(0, MAX_EVENTS_PER_SITE);
+      const events = likely.filter(e => !state.sense.rejects(e.name, line)).slice(0, MAX_EVENTS_PER_SITE);
       // From before the model had its say: what it wrongly rejects is what it must hear about.
       for (const e of likely.slice(0, 12)) heard.push({ title: e.name, kind: e.kind, published: r.published > 0 });
 
@@ -281,11 +281,11 @@ export async function runScout(opts: { budgetMs: number; people: Town[]; room: n
   const after = test(state.topic, state.sense, line);
   if (gotWorse(state.best.topics, after.topics)) { state.topic = TopicModel.from(topicBefore)!; state.notes = notesBefore; undone.push('categories'); } else marks = { ...marks, topics: after.topics };
   if (gotWorse(state.best.junk, after.junk)) { state.sense = Sense.from(senseBefore)!; line = cutoff(state.sense, realOnes); undone.push('non-events'); } else marks = { ...marks, junk: after.junk, lost: after.lost };
-  state.best = { topics: Math.max(state.best.topics, marks.topics), junk: Math.max(state.best.junk, marks.junk), questions: EXAM.length };
+  state.best = { topics: Math.max(state.best.topics, marks.topics), junk: Math.max(state.best.junk, marks.junk), edition: EDITION };
   Object.assign(report, { marks: marks.topics, junk: marks.junk, wrong: marks.lost, told: told.length, notes: state.notes.length });
 
   const again = await dropStored('nova_', 'scout', state.recheck, r =>
-    isNotAnEvent(r.title ?? '', r.event_date_raw ?? '') ? 'rule' : state.sense.score(r.title ?? '') < line ? 'model' : false).catch(() => null);
+    isNotAnEvent(r.title ?? '', r.event_date_raw ?? '') ? 'rule' : state.sense.rejects(r.title ?? '', line) ? 'model' : false).catch(() => null);
   if (again) { state.recheck = again.next; report.takenBack = again.dropped; }
 
   // ── Is it still true? ─────────────────────────────────────────────────────

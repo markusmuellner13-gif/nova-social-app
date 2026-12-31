@@ -6,7 +6,7 @@
 
 import { cacheGet, cacheIncr, cacheSet } from '@/lib/serverCache';
 import { OnlineModel, seedLinkModel, type StoredChooser, type StoredModel } from './model';
-import { freshlySchooled, type Note } from './school';
+import { EDITION, freshlySchooled, type Note } from './school';
 import { Sense, TopicModel } from './topic';
 
 /**
@@ -58,7 +58,7 @@ export interface ScoutState {
   recheck: string;
   diary: Day[];
   /** The most categories it ever got right in the exam, and how many questions that had. */
-  best: { topics: number; junk: number; questions: number } | null;
+  best: { topics: number; junk: number; edition: number } | null;
   /** Where checking stored events left off (check.ts). */
   check: string;
 }
@@ -76,8 +76,8 @@ export async function loadState(): Promise<ScoutState> {
   // it was learned from pages it never opened.
   const current = (raw?.method ?? 0) >= KEEP_FROM;
   const topic = TopicModel.from(raw?.kinds), sense = Sense.from(raw?.real);
-  // Both or neither: they are taught together.
-  const taught = topic && sense ? { topic, sense } : null;
+  // Both or neither: they are taught together, and a new book means going to school again.
+  const taught = topic && sense && raw?.method === METHOD && raw.best?.edition === EDITION ? { topic, sense } : null;
   return {
     link: (current ? OnlineModel.from(raw?.link) : null) ?? seedLinkModel(),
     ...(taught ?? freshlySchooled(notes)),
