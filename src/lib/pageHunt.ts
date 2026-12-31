@@ -48,7 +48,9 @@ export async function huntOnPages(people: { lat: number; lng: number }[], end: n
         report.sites++;
         report.looked += found.size;
         for (const image of found.values()) if (image) report.found++;
-        report.saved += await savePagePhotos(found);
+        // In two steps: `+= await` reads the total before the wait and loses what others added.
+        const saved = await savePagePhotos(found);
+        report.saved += saved;
       } catch { /* the next website */ }
     }
   }));
