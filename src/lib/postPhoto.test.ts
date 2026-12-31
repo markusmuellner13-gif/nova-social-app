@@ -4,6 +4,11 @@ import { commonsPage, isFromAbove, photoOf, photosFirst } from './postPhoto';
 const commons = (f: string) => `https://commons.wikimedia.org/wiki/Special:FilePath/${f}?width=1280`;
 
 describe('what a post shows', () => {
+  it('does not take a web address for a picture', () => {
+    expect(photoOf({ image: 'https://example.at/' })).toBe('');
+    expect(photoOf({ image: 'https://example.at/a.jpg' })).toBe('https://example.at/a.jpg');
+  });
+
   it('its own photo or nothing', () => {
     expect(photoOf({ image: 'https://a.example/1.jpg' })).toBe('https://a.example/1.jpg');
     expect(photoOf({ image: '' })).toBe('');

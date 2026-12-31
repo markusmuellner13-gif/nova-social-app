@@ -18,6 +18,11 @@ export function isFromAbove(url: string): boolean {
   return FROM_ABOVE.test(name.normalize('NFC').replace(/[_+]/g, ' '));
 }
 
+/** "https://example.at/": some pages name their own address as their picture. */
+export function isBareAddress(url: string): boolean {
+  return /^https?:\/\/[^/]+\/?$/.test(url);
+}
+
 interface Pictured { image?: string; imageOf?: string }
 
 /**
@@ -25,7 +30,7 @@ interface Pictured { image?: string; imageOf?: string }
  * in a cache before the stand-ins went still carry one (`imageOf`: the town).
  */
 export function photoOf(post: Pictured): string {
-  return !post.image || post.imageOf || isFromAbove(post.image) ? '' : post.image;
+  return !post.image || post.imageOf || isFromAbove(post.image) || isBareAddress(post.image) ? '' : post.image;
 }
 
 /** Posts with a photo first, both halves in the order they came. */

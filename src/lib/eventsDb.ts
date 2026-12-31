@@ -15,6 +15,7 @@ import { enforceRealImages } from '@/lib/sources/realImage';
 import { cleanTitle, titleFromCaption } from './postTitle';
 import type { Box, PinRow } from './mapPins';
 import { packPost, unpackPost, type StoredPost } from './postStorage';
+import { isBareAddress } from './postPhoto';
 
 const url        = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
 const anonKey    = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
@@ -674,6 +675,49 @@ export async function savePagePhotos(found: Map<string, string | null>): Promise
     } catch { /* they come up again next time */ }
   }
   return saved;
+}
+
+/**
+ * Pictures that can go dead: Google's links are temporary, and a bare web address
+ * was never a picture. Only OSM places and SeatGeek venues get Google photos. The
+ * picking happens here: the same test inside the database ran into its time limit.
+ */
+export async function readDoubtfulPhotos(): Promise<{ id: string; image: string }[]> {
+  if (!writeClient) return [];
+  const out: { id: string; image: string }[] = [];
+  for (const [from, to] of [['osm_', 'osn'], ['sg_', 'sh']]) {
+    for (let after = from; ;) {
+      const { data, error } = await writeClient.from('events').select('id, image')
+        .gt('id', after).lt('id', to).order('id', { ascending: true }).limit(1000).abortSignal(AbortSignal.timeout(12_000));
+      if (error) { console.error(`[eventsDb/doubtful] ${error.message || 'query failed'}`); break; }
+      out.push(...(data as { id: string; image: string }[]).filter(r => r.image && (r.image.includes('googleusercontent.com') || isBareAddress(r.image))));
+      if (data.length < 1000) break;
+      after = data[data.length - 1].id;
+    }
+  }
+  return out;
+}
+
+/** Take dead pictures off their posts, which puts the posts back in the search for a photo. */
+export async function clearPhotos(dead: Map<string, string>): Promise<number> {
+  if (!writeClient) return 0;
+  const ids = [...dead.keys()];
+  let cleared = 0;
+  for (let i = 0; i < ids.length; i += 50) {
+    const { data, error } = await writeClient.from('events')
+      .select('id, source, category, title, city, country, lat, lng, start_at, event_date_raw, is_event, popularity, expires_at, image, raw')
+      .in('id', ids.slice(i, i + 50)).abortSignal(AbortSignal.timeout(8_000));
+    if (error) continue;
+    const rows = ((data ?? []) as (EventRow & { raw: StoredPost })[])
+      .filter(r => r.image === dead.get(r.id))   // it may have a new one by now
+      .map(r => {
+        const { images: _more, looked: _before, ...rest } = r.raw;
+        void _more; void _before;
+        return { ...r, image: '', raw: { ...rest, image: '' } };
+      });
+    if (rows.length && !(await upsertChunk(rows, UPSERT_TIMEOUT_MS))) cleared += rows.length;
+  }
+  return cleared;
 }
 
 // ── Housekeeping ─────────────────────────────────────────────────────────────
